@@ -2,7 +2,6 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $script:GameProcess = $null
-$script:BridgeClient = $null
 $script:Result = [ordered]@{
     schemaVersion = 2
     status = 'failed'
@@ -25,14 +24,6 @@ $script:Result = [ordered]@{
 
 function Log([string]$Message) {
     Write-Output ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss.fff'), $Message)
-}
-function Read-SharedText([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return '' }
-    $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
-    try {
-        $reader = New-Object IO.StreamReader($fs)
-        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
-    } finally { $fs.Dispose() }
 }
 function Copy-Tree([string]$Source,[string]$Destination) {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
@@ -82,34 +73,6 @@ function Ensure-Mod([string]$Mods,[string]$Name,[string]$Url) {
         Download-File $Url $target
     }
 }
-function Get-Block([int]$X,[int]$Y,[int]$Z) {
-    $command = "world.getBlock($X,$Y,$Z)"
-    $script:BridgeWriter.WriteLine($command)
-    $value = $script:BridgeReader.ReadLine()
-    if ([string]::IsNullOrWhiteSpace($value)) { return 'minecraft:air' }
-    return $value.Trim()
-}
-function Bridge-Send([string]$Command) {
-    $script:BridgeWriter.WriteLine($Command)
-}
-function Wait-ForBridge([int]$TimeoutSeconds) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        try {
-            $client = New-Object Net.Sockets.TcpClient
-            $client.ReceiveTimeout = 5000
-            $client.SendTimeout = 5000
-            $client.Connect('127.0.0.1',4711)
-            $script:BridgeClient = $client
-            $stream = $client.GetStream()
-            $script:BridgeWriter = New-Object IO.StreamWriter($stream,[Text.UTF8Encoding]::new($false)) 
-            $script:BridgeWriter.AutoFlush = $true
-            $script:BridgeReader = New-Object IO.StreamReader($stream,[Text.UTF8Encoding]::new($false))
-            return
-        } catch { Start-Sleep -Milliseconds 500 }
-    }
-    throw 'MCAPIBridge did not open its local port 4711 before timeout.'
-}
 function Wait-ForWindow([string]$InstancePath,[int]$TimeoutSeconds) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $needle = [IO.Path]::GetFullPath($InstancePath).TrimEnd('\')
@@ -125,61 +88,6 @@ function Wait-ForWindow([string]$InstancePath,[int]$TimeoutSeconds) {
         Start-Sleep -Milliseconds 500
     }
     throw 'Minecraft window was not detected.'
-}
-function Wait-LogMarker([string]$LogPath,[string]$Marker,[int]$TimeoutSeconds) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        if ((Read-SharedText $LogPath).Contains($Marker)) { return $true }
-        Start-Sleep -Milliseconds 250
-    }
-    return $false
-}
-function Get-TickCount([string]$LogPath) {
-    $before = (Read-SharedText $LogPath).Length
-    Bridge-Send 'server.runCommand(scoreboard players get #mbl_ticks mbl_clock)'
-    $deadline = (Get-Date).AddSeconds(4)
-    while ((Get-Date) -lt $deadline) {
-        $current = Read-SharedText $LogPath
-        if ($current.Length -gt $before) {
-            $tail = $current.Substring($before)
-            $matches = [regex]::Matches($tail, '(?:score of #mbl_ticks is|#mbl_ticks has) ([0-9]+)(?: \[mbl_clock\])?')
-            if ($matches.Count -gt 0) { return [int]$matches[$matches.Count - 1].Groups[1].Value }
-        }
-        Start-Sleep -Milliseconds 20
-    }
-    throw 'Could not read the datapack server tick counter from latest.log.'
-}
-function Wait-ForTick([int]$Target,[string]$LogPath,[int]$TimeoutSeconds=30) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    $observed = -1
-    while ((Get-Date) -lt $deadline) {
-        $observed = Get-TickCount $LogPath
-        if ($observed -ge $Target) { return $observed }
-        Start-Sleep -Milliseconds 20
-    }
-    throw "Timed out waiting for server tick $Target; last observed $observed."
-}
-function Assert-LeverState([string]$Name,[bool]$Powered,[string]$LogPath) {
-    $token = 'MBL_LEVER_' + [guid]::NewGuid().ToString('N')
-    $state = if ($Powered) { 'true' } else { 'false' }
-    Bridge-Send "server.runCommand(execute if block 24 -32 118 minecraft:lever[powered=$state] run say $token)"
-    $passed = Wait-LogMarker $LogPath $token 4
-    $script:Result.observations[$Name] = [ordered]@{ expectedPowered = $Powered; passed = $passed }
-    return $passed
-}
-function Assert-Block([string]$Name,[int]$X,[int]$Y,[int]$Z,[string]$Expected) {
-    $actual = Get-Block $X $Y $Z
-    $script:Result.observations[$Name] = [ordered]@{ position = "$X $Y $Z"; expected = $Expected; actual = $actual; passed = ($actual -eq $Expected) }
-    return ($actual -eq $Expected)
-}
-function Assert-NoDiamond([string]$Name,[int]$FromZ,[int]$ToZ) {
-    $found = @()
-    for ($z=$FromZ; $z -ge $ToZ; $z--) {
-        $block = Get-Block 24 -30 $z
-        if ($block -eq 'minecraft:diamond_block') { $found += $z }
-    }
-    $script:Result.observations[$Name] = [ordered]@{ scanned = "24 -30 $FromZ through 24 -30 $ToZ"; diamondBlockZ = $found; passed = ($found.Count -eq 0) }
-    return ($found.Count -eq 0)
 }
 function Close-TestGame {
     if ($null -eq $script:GameProcess) { return }
@@ -306,7 +214,6 @@ $gameRoot = $null
 $instancePath = $null
 $instanceId = $null
 $worldFolder = $null
-$gameLog = $null
 $testSucceeded = $false
 
 try {
@@ -593,12 +500,10 @@ catch {
     Log "FAIL: $($_.Exception.Message)"
 }
 finally {
-    if ($script:BridgeClient) { try { $script:BridgeClient.Close() } catch {} }
     Close-TestGame
     $watch.Stop()
     $script:Result.measurements.total_seconds = [math]::Round($watch.Elapsed.TotalSeconds,3)
     $script:Result.finishedAtUtc = [DateTime]::UtcNow.ToString('o')
-    if ($gameLog -and (Test-Path -LiteralPath $gameLog)) { $script:Result.artifacts += $gameLog }
     try {
         $json = $script:Result | ConvertTo-Json -Depth 16
         [IO.File]::WriteAllText($env:MBL_RESULT_PATH,$json,[Text.UTF8Encoding]::new($false))

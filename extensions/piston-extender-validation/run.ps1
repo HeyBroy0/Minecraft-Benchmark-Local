@@ -68,7 +68,8 @@ function Download-File([string]$Url,[string]$Path) {
 }
 function Ensure-Mod([string]$Mods,[string]$Name,[string]$Url) {
     New-Item -ItemType Directory -Path $Mods -Force | Out-Null
-    if (-not (Get-ChildItem -LiteralPath $Mods -Filter "*$Name*.jar" -ErrorAction SilentlyContinue)) {
+    $stem = [IO.Path]::GetFileNameWithoutExtension($Name)
+    if (-not (Get-ChildItem -LiteralPath $Mods -Filter "*$stem*.jar" -File -ErrorAction SilentlyContinue)) {
         $target = Join-Path $Mods $Name
         Download-File $Url $target
     }
@@ -305,8 +306,13 @@ iconKey=default
     $apiFile = @($apiRelease[0].files | Where-Object primary | Select-Object -First 1)
     if ($apiFile.Count -eq 0) { $apiFile = @($apiRelease[0].files | Select-Object -First 1) }
     if ($apiFile.Count -eq 0) { throw 'Fabric API release has no downloadable file.' }
-    if (-not (Get-ChildItem -LiteralPath $mods -Filter '*fabric-api*.jar' -File -ErrorAction SilentlyContinue)) {
-        Download-File $apiFile[0].url (Join-Path $mods 'fabric-api-26.3.jar')
+    $installedApi = @(Get-ChildItem -LiteralPath $mods -Filter '*fabric-api*.jar' -File -ErrorAction SilentlyContinue)
+    if ($installedApi.Count -eq 0) {
+        $apiTarget = Join-Path $mods 'fabric-api-26.3.jar'
+        Download-File $apiFile[0].url $apiTarget
+        $script:Result.observations.fabricApi = (Get-Item -LiteralPath $apiTarget).Name
+    } else {
+        $script:Result.observations.fabricApi = $installedApi[0].Name
     }
 
     $agentSource = Join-Path $PSScriptRoot 'lib\MblControlAgent.jar'

@@ -18,12 +18,14 @@ $script:Result = [ordered]@{
     resourcesReadyDetected = $false
     resourceReadyDetection = $null
     gameProcessId = $null
+    gameProcessClosed = $false
     metrics = [ordered]@{
         provision_seconds = $null
         window_seconds = $null
         resources_ready_seconds = $null
         ready_after_window_seconds = $null
         game_close_seconds = $null
+        total_seconds = $null
     }
     artifacts = @()
     warnings = @()
@@ -91,13 +93,17 @@ function Set-IniValue {
 }
 
 function Find-TargetGameProcess {
-    param([string]$InstancePath)
+    param([string]$InstancePath, [string]$InstanceId)
 
     $needle = [System.IO.Path]::GetFullPath($InstancePath).TrimEnd('\')
+    $forwardNeedle = $needle.Replace('\', '/')
     $found = Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
         ($_.Name -ieq 'javaw.exe' -or $_.Name -ieq 'java.exe') -and
-        $_.CommandLine -and
-        $_.CommandLine.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        $_.CommandLine -and (
+            $_.CommandLine.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $_.CommandLine.IndexOf($forwardNeedle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $_.CommandLine.IndexOf($InstanceId, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        )
     } | Select-Object -First 1
 
     if ($null -eq $found) { return $null }
@@ -240,7 +246,7 @@ try {
 
     $launchDeadline = (Get-Date).AddSeconds($launchTimeout)
     while ((Get-Date) -lt $launchDeadline) {
-        $script:GameProcess = Find-TargetGameProcess -InstancePath $targetPath
+        $script:GameProcess = Find-TargetGameProcess -InstancePath $targetPath -InstanceId $targetInstanceId
         if ($null -ne $script:GameProcess) {
             $script:GameProcess.Refresh()
             if ($script:GameProcess.MainWindowHandle -ne [IntPtr]::Zero -and -not [string]::IsNullOrWhiteSpace($script:GameProcess.MainWindowTitle)) {

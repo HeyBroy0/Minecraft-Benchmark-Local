@@ -19,6 +19,9 @@ public sealed class ExtensionManifest
     public string Category { get; set; } = "general";
     public string EntryPoint { get; set; } = "run.ps1";
     public bool RequiresPrismInstance { get; set; }
+    public string InstanceSelectionMode { get; set; } = "none";
+    public bool AllowBuiltIn { get; set; }
+    public string BuiltInDescription { get; set; } = "";
 }
 
 public sealed class ExtensionPackage

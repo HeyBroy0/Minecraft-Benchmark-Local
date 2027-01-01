@@ -42,6 +42,12 @@ See docs/EXTENSION_API.md for the package format and execution contract.
 - Record the exact pack/mod versions and workload configuration with every result.
 - A launcher smoke test measures provisioning and client startup. It is not a server MSPT, network-throughput, or AI-behavior benchmark.
 
+## Integration catalogue
+
+See **[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)** for the recommended control/profiling integrations, version-compatibility notes, security boundaries, limitations, and benchmark methodology.
+
+The piston validation extension now uses the MBL Control Agent for authenticated loopback control, exact server-tick scheduling, block-state property reads, and real server-side block-use callbacks. Optional integrations such as Carpet, Spark, Mineflayer, and the Minecraft Server Management Protocol are selected only when a test requires their specific capabilities.
+
 ## Related work and integration direction
 
 - MineBench is a Fabric client benchmark with repeatable flight/static/sky cases and FPS/frame-time, memory, GPU-time, and optional Spark tick metrics. It is a natural future client-side adapter: https://modrinth.com/mod/minebench

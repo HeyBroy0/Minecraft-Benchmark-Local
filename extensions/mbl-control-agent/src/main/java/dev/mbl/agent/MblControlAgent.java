@@ -40,6 +40,8 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -71,6 +73,8 @@ public final class MblControlAgent implements ModInitializer {
     private volatile String token;
     private volatile Path endpointFile;
     private ServerSocket listener;
+    private ServerLevel preparedLevel;
+    private final Set<Long> agentForcedChunks = new HashSet<>();
     private ExecutorService acceptor;
     private ExecutorService clients;
 
@@ -127,6 +131,18 @@ public final class MblControlAgent implements ModInitializer {
 
     private void stop() {
         stopping.set(true);
+        if (preparedLevel != null) {
+            for (long key : agentForcedChunks) {
+                try {
+                    net.minecraft.world.level.ChunkPos pos = new net.minecraft.world.level.ChunkPos(key);
+                    preparedLevel.getChunkSource().updateChunkForced(pos, false);
+                } catch (Throwable error) {
+                    LOG.warn("Could not release agent chunk ticket {}.", key, error);
+                }
+            }
+        }
+        agentForcedChunks.clear();
+        preparedLevel = null;
         close(listener);
         if (acceptor != null) acceptor.shutdownNow();
         if (clients != null) clients.shutdownNow();
@@ -391,15 +407,27 @@ public final class MblControlAgent implements ModInitializer {
             requestedChunks.add(net.minecraft.world.level.ChunkPos.asLong(x >> 4, z >> 4));
         }
         JsonArray loaded = new JsonArray();
+        preparedLevel = level;
         for (long key : requestedChunks) {
             net.minecraft.world.level.ChunkPos chunkPos = new net.minecraft.world.level.ChunkPos(key);
-            // getChunk synchronously loads or generates the full chunk on the server thread.
+            boolean wasForced = level.getChunkSource().getForcedChunks().contains(key);
+            if (!wasForced) {
+                level.getChunkSource().updateChunkForced(chunkPos, true);
+                agentForcedChunks.add(key);
+            }
+            // Keep distant corridor chunks resident after this request returns.
             level.getChunk(chunkPos.x, chunkPos.z);
+            boolean isLoaded = level.hasChunkAt(new BlockPos(chunkPos.x << 4, player.blockPosition().getY(), chunkPos.z << 4));
             JsonObject item = new JsonObject();
             item.addProperty("chunkX", chunkPos.x);
             item.addProperty("chunkZ", chunkPos.z);
-            item.addProperty("loaded", level.hasChunkAt(new BlockPos(chunkPos.x << 4, player.blockPosition().getY(), chunkPos.z << 4)));
+            item.addProperty("wasAlreadyForced", wasForced);
+            item.addProperty("forcedByAgent", !wasForced);
+            item.addProperty("loaded", isLoaded);
             loaded.add(item);
+            if (!isLoaded) {
+                throw new IllegalStateException("Chunk did not reach loaded state after force-loading: " + chunkPos.x + "," + chunkPos.z);
+            }
         }
         JsonObject data = new JsonObject();
         data.addProperty("serverTick", tick);

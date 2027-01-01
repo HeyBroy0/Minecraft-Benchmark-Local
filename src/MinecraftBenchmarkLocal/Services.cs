@@ -348,6 +348,65 @@ public sealed class ExtensionRunner
     private readonly AppPaths _paths;
     private readonly AppLogger _log;
 
+    private static void WriteSummaryMarkdown(string runDirectory, RunRecord record)
+    {
+        var resultPath = Path.Combine(runDirectory, "result.json");
+        var lines = new List<string>
+        {
+            "# Benchmark run summary",
+            "",
+            $"- **Test:** {record.ExtensionName} (`{record.ExtensionId}`)",
+            $"- **Run ID:** `{record.RunId}`",
+            $"- **Status:** {record.Status}",
+            $"- **Started:** {record.StartedAt:O}",
+            $"- **Duration:** {record.DurationSeconds:F3} seconds",
+            $"- **Selected instance:** {record.SelectedInstanceId ?? "(built-in / none)"}",
+            "",
+            "## Summary",
+            "",
+            record.Summary,
+            ""
+        };
+        if (File.Exists(resultPath))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(resultPath));
+                var root = document.RootElement;
+                foreach (var section in new[] { "observations", "validation", "measurements", "analysis", "metrics", "artifacts", "warnings" })
+                {
+                    if (!root.TryGetProperty(section, out var value)) continue;
+                    lines.Add("## " + char.ToUpperInvariant(section[0]) + section[1..]);
+                    lines.Add("");
+                    if (value.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var property in value.EnumerateObject())
+                            lines.Add($"- **{property.Name}:** {property.Value}");
+                    }
+                    else if (value.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in value.EnumerateArray()) lines.Add("- " + item);
+                    }
+                    else lines.Add(value.ToString());
+                    lines.Add("");
+                }
+            }
+            catch (Exception ex)
+            {
+                lines.Add("## Result parsing note");
+                lines.Add("");
+                lines.Add("Could not parse result.json: " + ex.Message);
+            }
+        }
+        else
+        {
+            lines.Add("## Result data");
+            lines.Add("");
+            lines.Add("The extension did not create result.json. See the application log and extension output.");
+        }
+        File.WriteAllText(Path.Combine(runDirectory, "summary.md"), string.Join(Environment.NewLine, lines), new UTF8Encoding(false));
+    }
+
     public ExtensionRunner(AppPaths paths, AppLogger log)
     {
         _paths = paths;
@@ -358,6 +417,7 @@ public sealed class ExtensionRunner
         ExtensionPackage package,
         AppSettings settings,
         string? selectedInstanceId,
+        string? selectedInstanceMode,
         CancellationToken cancellationToken)
     {
         var runId = DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..8];
@@ -397,7 +457,7 @@ public sealed class ExtensionRunner
             psi.Environment["MBL_RESULT_PATH"] = Path.Combine(runDirectory, "result.json");
             psi.Environment["MBL_SETTINGS_PATH"] = settingsSnapshot;
             psi.Environment["MBL_SELECTED_INSTANCE_ID"] = selectedInstanceId ?? "";
-            psi.Environment["MBL_SELECTED_INSTANCE_MODE"] = selectedInstanceId is null ? "built-in" : "copy";
+            psi.Environment["MBL_SELECTED_INSTANCE_MODE"] = selectedInstanceMode ?? (selectedInstanceId is null ? "built-in" : "copy");
 
             psi.Environment["MBL_APP_VERSION"] = "0.1.0";
 
@@ -469,6 +529,7 @@ public sealed class ExtensionRunner
             SelectedInstanceId = selectedInstanceId
         };
         File.WriteAllText(Path.Combine(runDirectory, "run.json"), JsonSerializer.Serialize(record, JsonOptions), new UTF8Encoding(false));
+        WriteSummaryMarkdown(runDirectory, record);
         _log.Info($"Run {runId} finished: {status} in {record.DurationSeconds:F2}s. {summary}");
         return record;
     }

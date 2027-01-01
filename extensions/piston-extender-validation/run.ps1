@@ -292,12 +292,14 @@ iconKey=default
     $optionsPath = Join-Path $gameRoot 'options.txt'
     Set-Option $optionsPath 'narrator' '0'
     Set-Option $optionsPath 'soundCategory_master' '0.0'
+    Set-Option $optionsPath 'simulationDistance' '12'
     $script:Result.observations.clientSettings = [ordered]@{
         narrator = 'disabled'
         masterVolume = '0.0'
+        simulationDistance = '12'
         optionsFile = $optionsPath
     }
-    Log 'Disabled narrator and set master volume to zero.'
+    Log 'Disabled narrator, muted master volume, and set simulation distance to 12 chunks.'
 
     $apiUri = 'https://api.modrinth.com/v2/project/P7dR8mSH/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D'
     $apiVersions = Invoke-RestMethod -Uri $apiUri

@@ -27,12 +27,14 @@ jobs:
       - name: Validate extension manifest and PowerShell syntax
         shell: pwsh
         run: |
-          $manifest = Get-Content ./extensions/prism-launch-smoke/manifest.json -Raw | ConvertFrom-Json
-          if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne "run.ps1") { throw "Extension manifest schema check failed." }
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./extensions/prism-launch-smoke/run.ps1), [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
+          foreach ($extension in @("prism-launch-smoke", "piston-extender-validation")) {
+            $manifest = Get-Content "./extensions/$extension/manifest.json" -Raw | ConvertFrom-Json
+            if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne "run.ps1") { throw "Extension manifest schema check failed: $extension" }
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/run.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
+          }
 
       - name: Build self-contained Windows x64 application
         shell: pwsh
@@ -43,6 +45,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force ./artifacts | Out-Null
           Compress-Archive -Path ./extensions/prism-launch-smoke/* -DestinationPath ./artifacts/Prism-Launch-Smoke-extension.zip -Force
+          Compress-Archive -Path ./extensions/piston-extender-validation/* -DestinationPath ./artifacts/Piston-Extender-Validation-extension.zip -Force
           Copy-Item ./README.md ./artifacts/publish/README.txt
           Compress-Archive -Path ./artifacts/publish/* -DestinationPath ./artifacts/MinecraftBenchmarkLocal-win-x64.zip -Force
 
@@ -53,5 +56,6 @@ jobs:
           path: |
             artifacts/MinecraftBenchmarkLocal-win-x64.zip
             artifacts/Prism-Launch-Smoke-extension.zip
+            artifacts/Piston-Extender-Validation-extension.zip
           if-no-files-found: error
           retention-days: 30

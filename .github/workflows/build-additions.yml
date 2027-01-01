@@ -1,4 +1,4 @@
-name: Build and validate benchmark additions
+name: Build one benchmark extension
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
       - name: Validate extension manifest and PowerShell syntax
         shell: pwsh
         run: |
-          foreach ($extension in @("prism-launch-smoke", "piston-extender-validation")) {
+          foreach ($extension in @("piston-extender-validation")) {
             $manifest = Get-Content "./extensions/$extension/manifest.json" -Raw | ConvertFrom-Json
             if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne "run.ps1") { throw "Extension manifest schema check failed: $extension" }
             $tokens = $null
@@ -36,26 +36,17 @@ jobs:
             if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
           }
 
-      - name: Build self-contained Windows x64 application
-        shell: pwsh
-        run: dotnet publish ./src/MinecraftBenchmarkLocal/MinecraftBenchmarkLocal.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None --output ./artifacts/publish
-
-      - name: Package extension and portable application
+      - name: Package selected extension
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force ./artifacts | Out-Null
-          Compress-Archive -Path ./extensions/prism-launch-smoke/* -DestinationPath ./artifacts/Prism-Launch-Smoke-extension.zip -Force
           Compress-Archive -Path ./extensions/piston-extender-validation/* -DestinationPath ./artifacts/Piston-Extender-Validation-extension.zip -Force
-          Copy-Item ./README.md ./artifacts/publish/README.txt
-          Compress-Archive -Path ./artifacts/publish/* -DestinationPath ./artifacts/MinecraftBenchmarkLocal-win-x64.zip -Force
 
       - name: Upload application and extension packages
         uses: actions/upload-artifact@v4
         with:
-          name: MinecraftBenchmarkLocal-with-Prism-Launch-Smoke
+          name: Piston-Extender-Validation-extension
           path: |
-            artifacts/MinecraftBenchmarkLocal-win-x64.zip
-            artifacts/Prism-Launch-Smoke-extension.zip
             artifacts/Piston-Extender-Validation-extension.zip
           if-no-files-found: error
           retention-days: 30

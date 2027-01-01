@@ -25,9 +25,9 @@ The agent performs the lever action through the normal server-side block-use cal
 3. Invoke the second lever interaction exactly 20 server ticks after the first interaction.
 4. Observe the final state exactly 302 server ticks after the second interaction. The diamond block must be back at 24 -30 16, and there must be no diamond block from z=116 through z=17.
 
-The player is positioned at 24 -31 122 and looks toward the lever/machine. The test checks the initial lever at 24 -32 118 is off and the initial diamond block is at 24 -30 16. Narrator is disabled and master volume is set to 0.0. On success, the agent broadcasts “done” in world chat and the game is closed.
+The player is positioned at 24 -31 122 and looks toward the lever/machine. The test checks the initial lever at 24 -32 118 is off and the initial diamond block is at 24 -30 16. Narrator is disabled, master volume is set to 0.0, and simulation distance is set to 12 chunks. Before the initial snapshot, the agent explicitly loads every chunk intersecting the piston corridor (including the distant z=16 endpoint) and verifies that each requested chunk is available. This avoids treating a still-loading or out-of-simulation-distance chunk as air. On success, the agent broadcasts “done” in world chat and the game is closed.
 
-An observation reports the actual END_SERVER_TICK number, requested target tick, and whether they match. Unloaded chunks are explicit failures rather than silently interpreted as air. Non-idempotent interactions are not blindly retried after a timeout; the extension reads state and fails with diagnostic data.
+An observation reports the actual END_SERVER_TICK number, requested target tick, and whether they match. Unloaded chunks are explicit failures rather than silently interpreted as air. Chunk preparation has a longer timeout because disk reads or terrain generation can take longer than ordinary control requests. Non-idempotent interactions are not blindly retried after a timeout; the extension reads state and fails with diagnostic data.
 
 ## Building
 

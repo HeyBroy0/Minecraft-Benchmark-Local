@@ -74,7 +74,7 @@ public final class MblControlAgent implements ModInitializer {
     private volatile Path endpointFile;
     private ServerSocket listener;
     private ServerLevel preparedLevel;
-    private final Set<Long> agentForcedChunks = new HashSet<>();
+    private final Set<net.minecraft.world.level.ChunkPos> agentForcedChunks = new HashSet<>();
     private ExecutorService acceptor;
     private ExecutorService clients;
 
@@ -132,12 +132,11 @@ public final class MblControlAgent implements ModInitializer {
     private void stop() {
         stopping.set(true);
         if (preparedLevel != null) {
-            for (long key : agentForcedChunks) {
+            for (net.minecraft.world.level.ChunkPos pos : agentForcedChunks) {
                 try {
-                    net.minecraft.world.level.ChunkPos pos = new net.minecraft.world.level.ChunkPos(key);
-                    preparedLevel.getChunkSource().updateChunkForced(pos, false);
+                    preparedLevel.setChunkForced(pos.x(), pos.z(), false);
                 } catch (Throwable error) {
-                    LOG.warn("Could not release agent chunk ticket {}.", key, error);
+                    LOG.warn("Could not release agent chunk ticket {},{}.", pos.x(), pos.z(), error);
                 }
             }
         }
@@ -399,34 +398,34 @@ public final class MblControlAgent implements ModInitializer {
             throw new IllegalArgumentException("prepareChunks requires 1 to 4096 block positions.");
         }
         ServerLevel level = player.level();
-        java.util.Set<Long> requestedChunks = new java.util.LinkedHashSet<>();
+        java.util.Set<net.minecraft.world.level.ChunkPos> requestedChunks = new java.util.LinkedHashSet<>();
         for (JsonElement element : positions) {
             JsonObject p = element.getAsJsonObject();
             int x = (int) number(p, "x");
             int z = (int) number(p, "z");
-            requestedChunks.add(net.minecraft.world.level.ChunkPos.asLong(x >> 4, z >> 4));
+            requestedChunks.add(new net.minecraft.world.level.ChunkPos(x >> 4, z >> 4));
         }
         JsonArray loaded = new JsonArray();
         preparedLevel = level;
-        for (long key : requestedChunks) {
-            net.minecraft.world.level.ChunkPos chunkPos = new net.minecraft.world.level.ChunkPos(key);
-            boolean wasForced = level.getChunkSource().getForcedChunks().contains(key);
+        for (net.minecraft.world.level.ChunkPos chunkPos : requestedChunks) {
+            long key = ((long) chunkPos.x() & 0xffffffffL) | ((long) chunkPos.z() << 32);
+            boolean wasForced = level.getForceLoadedChunks().contains(key);
             if (!wasForced) {
-                level.getChunkSource().updateChunkForced(chunkPos, true);
-                agentForcedChunks.add(key);
+                level.setChunkForced(chunkPos.x(), chunkPos.z(), true);
+                agentForcedChunks.add(chunkPos);
             }
             // Keep distant corridor chunks resident after this request returns.
-            level.getChunk(chunkPos.x, chunkPos.z);
-            boolean isLoaded = level.hasChunkAt(new BlockPos(chunkPos.x << 4, player.blockPosition().getY(), chunkPos.z << 4));
+            level.getChunk(chunkPos.x(), chunkPos.z());
+            boolean isLoaded = level.hasChunkAt(new BlockPos(chunkPos.x() << 4, player.blockPosition().getY(), chunkPos.z() << 4));
             JsonObject item = new JsonObject();
-            item.addProperty("chunkX", chunkPos.x);
-            item.addProperty("chunkZ", chunkPos.z);
+            item.addProperty("chunkX", chunkPos.x());
+            item.addProperty("chunkZ", chunkPos.z());
             item.addProperty("wasAlreadyForced", wasForced);
             item.addProperty("forcedByAgent", !wasForced);
             item.addProperty("loaded", isLoaded);
             loaded.add(item);
             if (!isLoaded) {
-                throw new IllegalStateException("Chunk did not reach loaded state after force-loading: " + chunkPos.x + "," + chunkPos.z);
+                throw new IllegalStateException("Chunk did not reach loaded state after force-loading: " + chunkPos.x() + "," + chunkPos.z());
             }
         }
         JsonObject data = new JsonObject();

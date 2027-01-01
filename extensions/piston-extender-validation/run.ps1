@@ -142,7 +142,7 @@ function Get-TickCount([string]$LogPath) {
         $current = Read-SharedText $LogPath
         if ($current.Length -gt $before) {
             $tail = $current.Substring($before)
-            $matches = [regex]::Matches($tail, '#mbl_ticks has ([0-9]+) \\[mbl_clock\\]')
+            $matches = [regex]::Matches($tail, '(?:score of #mbl_ticks is|#mbl_ticks has) ([0-9]+)(?: \[mbl_clock\])?')
             if ($matches.Count -gt 0) { return [int]$matches[$matches.Count - 1].Groups[1].Value }
         }
         Start-Sleep -Milliseconds 20

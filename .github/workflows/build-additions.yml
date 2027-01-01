@@ -54,16 +54,19 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/run.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
           if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
 
-      - name: Package selected extension
+      - name: Stage extension root for direct import
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force ./artifacts | Out-Null
-          Compress-Archive -Path ./extensions/piston-extender-validation/* -DestinationPath ./artifacts/Piston-Extender-Validation-extension.zip -Force
+          $stage = './artifacts/Piston-Extender-Validation-extension'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item -Path './extensions/piston-extender-validation/*' -Destination $stage -Recurse -Force
+          if (-not (Test-Path "$stage/manifest.json")) { throw 'The staged extension root must contain manifest.json.' }
+          if (-not (Test-Path "$stage/run.ps1")) { throw 'The staged extension root must contain run.ps1.' }
 
-      - name: Upload extension package
+      - name: Upload direct-import extension archive
         uses: actions/upload-artifact@v4
         with:
           name: Piston-Extender-Validation-extension
-          path: artifacts/Piston-Extender-Validation-extension.zip
+          path: artifacts/Piston-Extender-Validation-extension/
           if-no-files-found: error
           retention-days: 30

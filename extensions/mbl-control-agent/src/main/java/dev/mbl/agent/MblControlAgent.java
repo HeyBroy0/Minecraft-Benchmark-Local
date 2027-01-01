@@ -224,7 +224,7 @@ public final class MblControlAgent implements ModInitializer {
             try { response.complete(executeOnServerThread(request)); }
             catch (Throwable error) { response.completeExceptionally(error); }
         });
-        return await(response, 30);
+        return await(response, "prepareChunks".equals(str(request, "op", "")) ? 120 : 30);
     }
 
     private JsonObject executeOnServerThread(JsonObject request) {

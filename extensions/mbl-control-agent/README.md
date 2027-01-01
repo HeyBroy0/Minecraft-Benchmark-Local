@@ -31,7 +31,7 @@ Success: `{"ok":true,"data":{...}}`. Error: `{"ok":false,"error":"..."}`. Open a
 - `teleportLook`: teleport a player and set the direction the player's eyes face.
 - `snapshot`: read up to 4096 overworld block positions, including block IDs and complete state properties. Unloaded chunks are explicitly marked `loaded:false`.
 - `interact`: invoke the block's regular `useWithoutItem` callback as a player. It checks the loaded chunk, permission, expected block ID/property preconditions, and a six-block maximum distance. It returns before/after states and the server tick. This is not a raw block-state mutation.
-- `chat`: send a system message to the selected player.
+- `chat`: broadcast a system message to all players in the integrated world.
 - `schedule`: enqueue a `snapshot` or `interact` at an explicit future server tick.
 - `scheduleAfter`: enqueue a `snapshot` or `interact` relative to the server tick when the request reaches the server thread.
 - `awaitTask`: wait for and collect a previously scheduled task result.

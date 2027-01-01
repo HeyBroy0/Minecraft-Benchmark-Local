@@ -121,6 +121,14 @@ function Wait-LogMarker([string]$LogPath,[string]$Marker,[int]$TimeoutSeconds) {
     }
     return $false
 }
+function Assert-LeverState([string]$Name,[bool]$Powered,[string]$LogPath) {
+    $token = 'MBL_LEVER_' + [guid]::NewGuid().ToString('N')
+    $state = if ($Powered) { 'true' } else { 'false' }
+    Bridge-Send "server.runCommand(execute if block 24 -32 118 minecraft:lever[powered=$state] run say $token)"
+    $passed = Wait-LogMarker $LogPath $token 4
+    $script:Result.observations[$Name] = [ordered]@{ expectedPowered = $Powered; passed = $passed }
+    return $passed
+}
 function Assert-Block([string]$Name,[int]$X,[int]$Y,[int]$Z,[string]$Expected) {
     $actual = Get-Block $X $Y $Z
     $script:Result.observations[$Name] = [ordered]@{ position = "$X $Y $Z"; expected = $Expected; actual = $actual; passed = ($actual -eq $Expected) }
@@ -285,6 +293,7 @@ iconKey=default
     Log 'Minecraft window and MCAPIBridge detected.'
 
     if (-not (Assert-Block 'initialLever' 24 -32 118 'minecraft:lever')) { throw 'Expected lever missing at 24 -32 118.' }
+    if (-not (Assert-LeverState 'initialLeverOff' $false $gameLog)) { throw 'Lever is not confirmed to be OFF at the start.' }
     if (-not (Assert-Block 'initialDiamond' 24 -30 16 'minecraft:diamond_block')) { throw 'Expected initial diamond block missing at 24 -30 16.' }
 
     Add-Type @'
@@ -306,9 +315,10 @@ public static class MblMouse {
     $script:Result.checks.firstTickExact = $false
     $script:Result.measurements.firstCheckDelay_ms = [math]::Round($firstToggle.Elapsed.TotalMilliseconds,1)
     $script:Result.warnings += 'The first check is scheduled after a 50 ms wall-clock interval, not synchronized to a server tick counter.'
+    $firstLeverOn = Assert-LeverState 'firstLeverOn' $true $gameLog
     $firstOk = Assert-Block 'firstDestination' 24 -30 116 'minecraft:diamond_block'
     $firstClear = Assert-NoDiamond 'firstPathClear' 115 16
-    $script:Result.checks.firstPhasePassed = ($firstOk -and $firstClear)
+    $script:Result.checks.firstPhasePassed = ($firstLeverOn -and $firstOk -and $firstClear)
 
     Start-Sleep -Seconds 1
     [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
@@ -316,13 +326,14 @@ public static class MblMouse {
     Start-Sleep -Milliseconds 250
     [MblMouse]::RightClick()
     $secondToggle = [Diagnostics.Stopwatch]::StartNew()
-    Start-Sleep -Milliseconds 15000
+    Start-Sleep -Milliseconds 15100
     $script:Result.measurements.secondPhase_wait_seconds = [math]::Round($secondToggle.Elapsed.TotalSeconds,3)
     $script:Result.checks.secondTickRangeExact = $false
-    $script:Result.warnings += 'The second phase waits 15.0 seconds of wall time (nominally 300 ticks at 20 TPS); it does not count actual server ticks.'
+    $script:Result.warnings += 'The second phase waits 15.1 seconds of wall time (nominally 302 ticks at 20 TPS); it does not count actual server ticks.'
+    $secondLeverOff = Assert-LeverState 'secondLeverOff' $false $gameLog
     $finalOk = Assert-Block 'finalDestination' 24 -30 16 'minecraft:diamond_block'
     $finalClear = Assert-NoDiamond 'finalPathClear' 116 17
-    $script:Result.checks.finalPhasePassed = ($finalOk -and $finalClear)
+    $script:Result.checks.finalPhasePassed = ($secondLeverOff -and $finalOk -and $finalClear)
 
     Bridge-Send 'chat.post(done)'
     Start-Sleep -Seconds 1

@@ -170,6 +170,63 @@ function Initialize-Agent([string]$EndpointPath,[int]$TimeoutSeconds) {
     throw 'The MBL Control Agent did not publish a valid endpoint and player-ready handshake before timeout.'
 }
 
+function Wait-ForWorldReadiness([string]$StatusPath,[string]$SessionId,[long]$MinimumServerTick,[int]$TimeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $nextServerCheck = [DateTime]::MinValue
+    $lastLog = [DateTime]::MinValue
+    $latestClient = $null
+    $latestServer = $null
+    $serverReady = $false
+    $clientReady = $false
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path -LiteralPath $StatusPath -PathType Leaf) {
+            try {
+                $candidate = Get-Content -LiteralPath $StatusPath -Raw | ConvertFrom-Json
+                if ([string]$candidate.sessionId -eq $SessionId) {
+                    $latestClient = $candidate
+                    $clientReady = [bool]$candidate.ready -and
+                        [int]$candidate.loadedTargetChunkCount -eq [int]$candidate.targetChunkCount -and
+                        [int]$candidate.stableLoadedTicks -ge [int]$candidate.minimumStableTicks -and
+                        [int]$candidate.renderedFramesWithTargetsLoaded -ge [int]$candidate.minimumRenderedFrames
+                }
+            } catch {
+                $clientReady = $false
+            }
+        }
+
+        if ((Get-Date) -ge $nextServerCheck) {
+            $latestServer = Invoke-Agent ([ordered]@{ op = 'status' })
+            $serverReady = [long]$latestServer.serverTick -ge $MinimumServerTick
+            $nextServerCheck = (Get-Date).AddSeconds(1)
+        }
+
+        if ($clientReady -and $serverReady) {
+            $script:Result.observations.clientReadiness = $latestClient
+            $script:Result.observations.serverReadiness = [ordered]@{
+                serverTick = $latestServer.serverTick
+                requiredServerTick = $MinimumServerTick
+                warmupTicksAfterChunkPreparation = [long]$latestServer.serverTick - [long]$script:Result.observations.chunkPreparation.serverTick
+                allRequestedChunksForceLoaded = $true
+            }
+            return
+        }
+
+        if (((Get-Date) - $lastLog).TotalSeconds -ge 5) {
+            $loaded = if ($latestClient) { "$($latestClient.loadedTargetChunkCount)/$($latestClient.targetChunkCount)" } else { 'no client report yet' }
+            $stable = if ($latestClient) { $latestClient.stableLoadedTicks } else { 0 }
+            $frames = if ($latestClient) { $latestClient.renderedFramesWithTargetsLoaded } else { 0 }
+            $tick = if ($latestServer) { $latestServer.serverTick } else { 'unknown' }
+            Log "Waiting for world readiness: client chunks $loaded, stable client ticks $stable, rendered frames $frames, server tick $tick/$MinimumServerTick."
+            $lastLog = Get-Date
+        }
+        Start-Sleep -Milliseconds 250
+    }
+
+    $clientDetails = if ($latestClient) { $latestClient | ConvertTo-Json -Compress -Depth 8 } else { 'client status file was not created' }
+    $serverTick = if ($latestServer) { $latestServer.serverTick } else { 'unknown' }
+    throw "World readiness timed out. Server tick=$serverTick (required $MinimumServerTick); client=$clientDetails"
+}
+
 function New-BlockPosition([int]$X,[int]$Y,[int]$Z) {
     return [ordered]@{ x = $X; y = $Y; z = $Z }
 }
@@ -226,14 +283,33 @@ try {
     $instancesRoot = Join-Path $dataRoot 'instances'
     if (-not (Test-Path -LiteralPath $instancesRoot -PathType Container)) { throw 'Prism instances folder is missing.' }
 
-    Add-Type -AssemblyName System.Windows.Forms
-    $worldDialog = New-Object Windows.Forms.OpenFileDialog
-    $worldDialog.Title = 'Select Fastest piston extender.zip'
-    $worldDialog.Filter = 'Minecraft world archive (*.zip)|*.zip'
-    $worldDialog.CheckFileExists = $true
-    if ($worldDialog.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { throw 'World archive selection was cancelled.' }
-    $worldArchive = $worldDialog.FileName
-    $script:Result.artifacts += $worldArchive
+    # Prefer the world shipped inside the extension. Keep a ZIP fallback until the source world has been added to source control.
+    $bundledWorldRoot = Join-Path $PSScriptRoot 'world'
+    $worldLevel = $null
+    if (Test-Path -LiteralPath $bundledWorldRoot -PathType Container) {
+        $worldLevel = Get-ChildItem -LiteralPath $bundledWorldRoot -Filter 'level.dat' -File -Recurse | Select-Object -First 1
+    }
+    if ($worldLevel) {
+        $worldSource = $worldLevel.Directory.FullName
+        $script:Result.observations.worldSource = 'bundled-extension-world'
+        Log "Using bundled world from $worldSource."
+    }
+    else {
+        Add-Type -AssemblyName System.Windows.Forms
+        $worldDialog = New-Object Windows.Forms.OpenFileDialog
+        $worldDialog.Title = 'Select Fastest piston extender.zip (temporary fallback; embed world in extension for automatic loading)'
+        $worldDialog.Filter = 'Minecraft world archive (*.zip)|*.zip'
+        $worldDialog.CheckFileExists = $true
+        if ($worldDialog.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { throw 'No bundled world/level.dat was found and world archive selection was cancelled.' }
+        $worldArchive = $worldDialog.FileName
+        $script:Result.artifacts += $worldArchive
+        $extract = Join-Path $env:MBL_RUN_DIR 'world-extract'
+        Expand-Archive -LiteralPath $worldArchive -DestinationPath $extract -Force
+        $worldLevel = Get-ChildItem -LiteralPath $extract -Filter 'level.dat' -File -Recurse | Select-Object -First 1
+        if (-not $worldLevel) { throw 'Selected archive does not contain a Minecraft level.dat.' }
+        $worldSource = $worldLevel.Directory.FullName
+        $script:Result.observations.worldSource = 'selected-zip-fallback'
+    }
 
     $mode = [string]$env:MBL_SELECTED_INSTANCE_MODE
     if ($mode -eq 'built-in' -or [string]::IsNullOrWhiteSpace($env:MBL_SELECTED_INSTANCE_ID)) {
@@ -293,10 +369,12 @@ iconKey=default
     Set-Option $optionsPath 'narrator' '0'
     Set-Option $optionsPath 'soundCategory_master' '0.0'
     Set-Option $optionsPath 'simulationDistance' '12'
+    Set-Option $optionsPath 'renderDistance' '16'
     $script:Result.observations.clientSettings = [ordered]@{
         narrator = 'disabled'
         masterVolume = '0.0'
         simulationDistance = '12'
+        renderDistance = '16'
         optionsFile = $optionsPath
     }
     Log 'Disabled narrator, muted master volume, and set simulation distance to 12 chunks.'
@@ -331,11 +409,9 @@ iconKey=default
         $script:Result.warnings += 'Keep mod versions identical when comparing runs that use the Control Agent.'
     }
 
-    $extract = Join-Path $env:MBL_RUN_DIR 'world-extract'
-    Expand-Archive -LiteralPath $worldArchive -DestinationPath $extract -Force
-    $level = Get-ChildItem -LiteralPath $extract -Filter 'level.dat' -File -Recurse | Select-Object -First 1
-    if (-not $level) { throw 'Selected archive does not contain a Minecraft level.dat.' }
-    $worldSource = $level.Directory.FullName
+    if (-not $worldSource -or -not (Test-Path -LiteralPath (Join-Path $worldSource 'level.dat') -PathType Leaf)) {
+        throw 'The bundled or selected world folder does not contain level.dat.'
+    }
     $worldFolder = Split-Path $worldSource -Leaf
     $saves = Join-Path $gameRoot 'saves'
     New-Item -ItemType Directory -Path $saves -Force | Out-Null
@@ -349,9 +425,26 @@ iconKey=default
     $script:Result.measurements.provision_seconds = [math]::Round($provisionWatch.Elapsed.TotalSeconds,3)
     Log "Provisioned $instanceId with world $worldFolder."
 
-    # Clear a stale endpoint from a previous run. The agent publishes a fresh port and token on this launch.
-    $endpointPath = Join-Path $gameRoot 'config\mbl-control-agent\endpoint.json'
+    # Prepare a unique client-side readiness request before launch. The client mod reports only after
+    # every target chunk is present in the client world and the target region has survived real render frames.
+    $agentConfigDir = Join-Path $gameRoot 'config\mbl-control-agent'
+    New-Item -ItemType Directory -Path $agentConfigDir -Force | Out-Null
+    $endpointPath = Join-Path $agentConfigDir 'endpoint.json'
+    $clientStatusPath = Join-Path $agentConfigDir 'client-status.json'
+    $visualTargetsPath = Join-Path $agentConfigDir 'visual-targets.json'
     if (Test-Path -LiteralPath $endpointPath) { Remove-Item -LiteralPath $endpointPath -Force }
+    if (Test-Path -LiteralPath $clientStatusPath) { Remove-Item -LiteralPath $clientStatusPath -Force }
+    $visualSessionId = [guid]::NewGuid().ToString('N')
+    $visualChunks = @(1..7 | ForEach-Object { [ordered]@{ x = 1; z = $_ } })
+    $visualTargets = [ordered]@{
+        sessionId = $visualSessionId
+        dimension = 'minecraft:overworld'
+        y = -30
+        chunks = $visualChunks
+        minimumStableTicks = 100
+        minimumRenderedFrames = 60
+    }
+    [IO.File]::WriteAllText($visualTargetsPath,($visualTargets | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
 
     $launchWatch = [Diagnostics.Stopwatch]::StartNew()
     $args = '-d "' + $dataRoot + '" -l "' + $instanceId + '" -w "' + $worldFolder + '"'
@@ -371,7 +464,7 @@ iconKey=default
         op = 'teleportLook'
         player = $playerName
         x = 24.5; y = -31.0; z = 122.5
-        targetX = 24.5; targetY = -31.5; targetZ = 118.5
+        targetX = 24.5; targetY = -30.0; targetZ = 67.0
     })
     $script:Result.observations.playerPosition = $teleport
 
@@ -390,7 +483,13 @@ iconKey=default
     if ($unloadedChunks.Count -gt 0) {
         throw "Chunk preparation failed; these chunks remain unavailable: $($unloadedChunks | ConvertTo-Json -Compress -Depth 5)"
     }
-    Log "Prepared $($chunkPreparation.requestedChunkCount) test chunks at server tick $($chunkPreparation.serverTick)."
+    Log "Prepared and force-loaded $($chunkPreparation.requestedChunkCount) test chunks at server tick $($chunkPreparation.serverTick)."
+
+    # Do not start the machine until the server has advanced 100 warm-up ticks and
+    # the client has all seven target chunks loaded for 100 consecutive ticks plus 60 completed world renders.
+    $requiredWarmupTick = [long]$chunkPreparation.serverTick + 100
+    Wait-ForWorldReadiness $clientStatusPath $visualSessionId $requiredWarmupTick 300
+    Log "Server and client world are stable and visibly rendering the complete piston corridor."
 
     $initial = Invoke-Agent ([ordered]@{
         op = 'snapshot'
@@ -423,7 +522,7 @@ iconKey=default
     $finalPositions.Add((New-BlockPosition 24 -30 116))
     for ($z=115; $z -ge 17; $z--) { $finalPositions.Add((New-BlockPosition 24 -30 $z)) }
 
-    # First interaction on an END_SERVER_TICK boundary; all child tasks are anchored to that callback.
+    # First interaction runs through ServerPlayerGameMode.useItemOn on an END_SERVER_TICK boundary.
     $firstToggleTask = Invoke-Agent ([ordered]@{
         op = 'scheduleAfter'
         afterTicks = 1
@@ -434,34 +533,6 @@ iconKey=default
             x = 24; y = -32; z = 118
             expectedBlock = 'minecraft:lever'
             expectedProperties = [ordered]@{ powered = 'false' }
-            scheduleAfter = @(
-                [ordered]@{
-                    afterTicks = 1
-                    task = [ordered]@{ op = 'snapshot'; name = 'first-observation'; positions = @($firstPositions.ToArray()) }
-                },
-                [ordered]@{
-                    afterTicks = 20
-                    task = [ordered]@{
-                        op = 'interact'
-                        name = 'second-toggle'
-                        player = $playerName
-                        x = 24; y = -32; z = 118
-                        expectedBlock = 'minecraft:lever'
-                        expectedProperties = [ordered]@{ powered = 'true' }
-                        scheduleAfter = @(
-                            [ordered]@{
-                                afterTicks = 302
-                                task = [ordered]@{
-                                    op = 'snapshot'
-                                    player = $playerName
-                                    name = 'final-observation'
-                                    positions = @($finalPositions.ToArray())
-                                }
-                            }
-                        )
-                    }
-                }
-            )
         }
     })
     $firstToggle = Wait-AgentTask $firstToggleTask 'first-toggle'
@@ -469,9 +540,12 @@ iconKey=default
     $script:Result.observations.firstInteraction = $firstToggle
     $script:Result.measurements.firstToggleTick = $firstToggle.executedTick
 
-    $firstTask = Get-AgentTask $firstToggle.scheduledTasks 'first-observation'
-    $secondToggleTask = Get-AgentTask $firstToggle.scheduledTasks 'second-toggle'
-    $firstObservation = Wait-AgentTask $firstTask 'first-observation'
+    $firstObservationTask = Invoke-Agent ([ordered]@{
+        op = 'schedule'
+        targetTick = ([long]$firstToggle.executedTick + 1)
+        task = [ordered]@{ op = 'snapshot'; name = 'first-observation'; positions = @($firstPositions.ToArray()) }
+    })
+    $firstObservation = Wait-AgentTask $firstObservationTask 'first-observation'
     $script:Result.observations.firstPhaseSnapshot = $firstObservation
     $firstLever = Get-SnapshotBlock $firstObservation 24 -32 118
     $firstDestination = Get-SnapshotBlock $firstObservation 24 -30 116
@@ -486,6 +560,45 @@ iconKey=default
     $script:Result.checks.firstPhasePassed = ($script:Result.checks.firstTickExact -and $script:Result.checks.firstLeverOn -and $script:Result.checks.firstDiamondAtZ116 -and $script:Result.checks.firstPathClear)
     if (-not $script:Result.checks.firstTickExact) { $script:Result.warnings += 'First observation missed the exact +1 server-tick target.' }
 
+    if (-not $script:Result.checks.firstPhasePassed) {
+        # Continue observing through the full 20-tick extension window, but do not retract
+        # a machine that did not satisfy the expected extension state at tick +1.
+        $diagnosticTask = Invoke-Agent ([ordered]@{
+            op = 'schedule'
+            targetTick = ([long]$firstToggle.executedTick + 20)
+            task = [ordered]@{ op = 'snapshot'; name = 'pre-retraction-diagnostic'; positions = @($finalPositions.ToArray()) }
+        })
+        $diagnosticSnapshot = Wait-AgentTask $diagnosticTask 'pre-retraction-diagnostic'
+        $script:Result.observations.preRetractionDiagnosticSnapshot = $diagnosticSnapshot
+        $script:Result.measurements.preRetractionDiagnosticDelta = [long]$diagnosticSnapshot.executedTick - [long]$firstToggle.executedTick
+        throw 'First phase failed its +1-tick check. The machine was observed through tick +20, but the second lever toggle was skipped so a failed extension would not be retracted.'
+    }
+
+    # Only schedule retraction after the +1-tick extension check passes.
+    # Targeting the original interaction tick +20 preserves the required minimum dwell time exactly.
+    $secondToggleTask = Invoke-Agent ([ordered]@{
+        op = 'schedule'
+        targetTick = ([long]$firstToggle.executedTick + 20)
+        task = [ordered]@{
+            op = 'interact'
+            name = 'second-toggle'
+            player = $playerName
+            x = 24; y = -32; z = 118
+            expectedBlock = 'minecraft:lever'
+            expectedProperties = [ordered]@{ powered = 'true' }
+            scheduleAfter = @(
+                [ordered]@{
+                    afterTicks = 302
+                    task = [ordered]@{
+                        op = 'snapshot'
+                        player = $playerName
+                        name = 'final-observation'
+                        positions = @($finalPositions.ToArray())
+                    }
+                }
+            )
+        }
+    })
     $secondToggle = Wait-AgentTask $secondToggleTask 'second-toggle'
     $script:Result.observations.secondInteraction = $secondToggle
     $script:Result.measurements.secondToggleTick = $secondToggle.executedTick
@@ -527,7 +640,13 @@ catch {
     Log "FAIL: $($_.Exception.Message)"
 }
 finally {
-    Close-TestGame
+    if ($script:Result.status -eq 'passed') {
+        Close-TestGame
+    }
+    elseif ($null -ne $script:GameProcess) {
+        Log 'Leaving Minecraft open because the test failed, so the world can be inspected visually.'
+        $script:Result.warnings += 'Minecraft was left open after failure for visual diagnosis.'
+    }
     $watch.Stop()
     $script:Result.measurements.total_seconds = [math]::Round($watch.Elapsed.TotalSeconds,3)
     $script:Result.finishedAtUtc = [DateTime]::UtcNow.ToString('o')

@@ -404,7 +404,7 @@ public final class MblControlAgent implements ModInitializer {
     private JsonObject chat(JsonObject request) {
         ServerPlayer player = player(str(request, "player", ""));
         String message = str(request, "message", "done");
-        player.sendSystemMessage(Component.literal(message));
+        server.getPlayerList().broadcastSystemMessage(Component.literal(message), false);
         JsonObject data = new JsonObject();
         data.addProperty("sent", true);
         data.addProperty("player", player.getGameProfile().getName());

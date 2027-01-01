@@ -51,7 +51,7 @@ function Set-Option([string]$Path,[string]$Key,[string]$Value) {
     $found = $false
     if (Test-Path -LiteralPath $Path) {
         foreach ($line in [IO.File]::ReadAllLines($Path)) {
-            if ($line -match ('^\\s*' + [regex]::Escape($Key) + '\\s*[:=]')) {
+            if ($line -match ('^\s*' + [regex]::Escape($Key) + '\s*[:=]')) {
                 if (-not $found) { $lines.Add($Key + ':' + $Value); $found = $true }
             } else { $lines.Add($line) }
         }

@@ -27,7 +27,10 @@ The agent performs the lever action through the normal server-side block-use cal
 
 The player is positioned at 24 -31 122 and looks toward the lever/machine. The test checks the initial lever at 24 -32 118 is off and the initial diamond block is at 24 -30 16. Narrator is disabled, master volume is set to 0.0, and simulation distance is set to 12 chunks. Before the initial snapshot, the agent explicitly loads every chunk intersecting the piston corridor (including the distant z=16 endpoint) and verifies that each requested chunk is available. This avoids treating a still-loading or out-of-simulation-distance chunk as air. On success, the agent broadcasts “done” in world chat and the game is closed.
 
-An observation reports the actual END_SERVER_TICK number, requested target tick, and whether they match. Unloaded chunks are explicit failures rather than silently interpreted as air. Chunk preparation has a longer timeout because disk reads or terrain generation can take longer than ordinary control requests. Non-idempotent interactions are not blindly retried after a timeout; the extension reads state and fails with diagnostic data.
+An observation reports the actual END_SERVER_TICK number, requested target tick, and whether they match. Unloaded chunks are explicit failures rather than silently interpreted as air. Chunk preparation has a longer timeout because disk reads or terrain generation can take longer than ordinary control requests.
+
+The agent temporarily force-loads the distinct corridor chunks before snapshots and records whether each was already force-loaded or added by the agent. Only tickets added by the agent are released when the integrated server shuts down, so pre-existing user force-load settings are preserved.
+ Non-idempotent interactions are not blindly retried after a timeout; the extension reads state and fails with diagnostic data.
 
 ## Building
 

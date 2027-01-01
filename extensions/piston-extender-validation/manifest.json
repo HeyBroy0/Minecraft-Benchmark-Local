@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "piston-extender-validation",
   "name": "Fastest piston extender validation",
-  "version": "2.0.0",
-  "description": "Validates the piston extender with a server-side Fabric control agent, exact tick scheduling, and complete block-state observations.",
+  "version": "2.1.0",
+  "description": "Validates the piston extender with persistent server chunk tickets, client-visible chunk/render readiness, vanilla server interactions, and tick-accurate diagnostics.",
   "category": "behavior",
   "entryPoint": "run.ps1",
   "requiresPrismInstance": false,
   "instanceSelectionMode": "optional",
   "allowBuiltIn": true,
-  "builtInDescription": "Create Minecraft 26.3 + Fabric Loader 0.20.1 + Fabric API + Gluon 3.0.1 + MBL Control Agent"
+  "builtInDescription": "Create Minecraft 26.3 + Fabric Loader 0.20.1 + Fabric API + Gluon 3.0.1 + MBL Control Agent (server and client)"
 }

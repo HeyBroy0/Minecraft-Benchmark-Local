@@ -2,27 +2,35 @@
 
 ## Selection
 
-This extension uses the host's explicit instance selector:
-- **Use**: adds the required automation bridge mod to the selected profile and installs the test world into that profile's saves folder. This modifies the selected profile.
-- **Copy**: creates a unique Prism profile copy, then adds the bridge and test world to the copy. The source profile is not changed.
-- **Built-in**: creates a new Prism profile with Minecraft 26.3, Fabric Loader 0.20.1, Gluon 3.0.1 (Fabric), Fabric API, and MCAPIBridge.
+The host opens its instance selector for each run:
 
-The extension will not use a previously selected profile silently. It always opens the instance-selection dialog.
+- **Use** installs the MBL Control Agent and any missing test dependency into the selected Prism profile. This modifies that profile.
+- **Copy** makes a unique Prism profile copy before installing the agent and world. The selected source profile is left unchanged.
+- **Built-in** creates a new Minecraft 26.3 + Fabric Loader 0.20.1 profile, then installs Fabric API, Gluon 3.0.1, and the MBL Control Agent.
+
+The selected profile must be Minecraft 26.3 with Fabric Loader. The built-in profile is the most reproducible starting point for this test.
 
 ## World archive
 
-The Library archive is not embedded in the extension ZIP. When the test starts, a file picker asks for a local copy of `Fastest piston extender.zip`. Save that archive from the ChatGPT Library to your PC first, then select it. The extension checks for `level.dat` and copies the world into the chosen instance's `saves` directory.
+The world archive is not embedded in source control. When the extension starts, a file picker asks for a local copy of **Fastest piston extender.zip**. Select the archive that contains the target world and its level.dat. The extension copies that world into the selected profile's saves directory and does not overwrite an existing save with the same folder name.
 
-## Automation
+## Control and timing
 
-MCAPIBridge provides local TCP automation on port 4711. Its upstream documentation warns that the bridge grants connected local programs administrative command access; the extension therefore requires a loopback connection and refuses to connect to a non-local address. Do not expose the bridge port to a LAN or public network.
+The package contains the MBL Control Agent Fabric mod. It starts only on an integrated single-player server, binds only to 127.0.0.1 on an ephemeral port, and publishes a fresh random session token in the profile's config/mbl-control-agent/endpoint.json. The extension uses that token for newline-delimited JSON requests. It does not install or rely on MCAPIBridge, scoreboard output in latest.log, or desktop mouse simulation.
 
-The extension launches directly into the world using Prism's `--world` option. It then checks the expected starting blocks, positions the player at `24 -31 122`, aims at the lever for an in-game right-click, then returns the view toward `24 -31 118`. The click is sent at the actual game-window crosshair. It checks the first destination and cleared path, then uses a datapack scoreboard incremented by the server's tick function to wait exactly 302 counted server ticks before toggling again and checking the final destination and cleared path. It sends `done` to chat and closes the test client.
+The agent performs the lever action through the normal server-side block-use callback, checking the expected lever state first. It schedules both actions and observations on ServerTickEvents.END_SERVER_TICK:
 
-## Timing qualification
+1. Invoke the first lever interaction at a server tick boundary.
+2. Observe the lever and diamond-block path exactly 1 server tick later. The diamond block must be at 24 -30 116, and there must be no diamond block from z=115 through z=16.
+3. Invoke the second lever interaction exactly 20 server ticks after the first interaction.
+4. Observe the final state exactly 302 server ticks after the second interaction. The diamond block must be back at 24 -30 16, and there must be no diamond block from z=116 through z=17.
 
-A bundled world datapack increments a scoreboard once per server tick (Minecraft 26.3 data-pack format 121.0). The test waits for a scoreboard target of +1 tick after the first toggle and +302 ticks after the second toggle; it does not convert seconds into ticks. The external bridge still has request/response latency, so the result records both the exact target and the tick count observed when the bridge returned. `firstTickExact` and `secondTickRangeExact` distinguish an exact observation from a late poll.
+The player is positioned at 24 -31 122 and looks toward the lever/machine. The test checks the initial lever at 24 -32 118 is off and the initial diamond block is at 24 -30 16. Narrator is disabled and master volume is set to 0.0. On success, the agent broadcasts “done” in world chat and the game is closed.
 
-## Results
+An observation reports the actual END_SERVER_TICK number, requested target tick, and whether they match. Unloaded chunks are explicit failures rather than silently interpreted as air. Non-idempotent interactions are not blindly retried after a timeout; the extension reads state and fails with diagnostic data.
 
-The run writes `result.json` with individual block observations, lever-state observations, timings, pass/fail checks, and warnings. The host also generates a readable `summary.md`.
+## Building
+
+GitHub Actions builds the Fabric Control Agent using Java 25 and Gradle 9.6.0, stages its JAR in lib/, validates the PowerShell entrypoint, and packages this extension alone. The generated agent JAR is not committed as source.
+
+See ../../docs/INTEGRATIONS.md for the integration catalogue, rationale, limitations, and benchmark methodology.

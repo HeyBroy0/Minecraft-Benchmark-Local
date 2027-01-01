@@ -2,9 +2,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $script:GameProcess = $null
-$script:BridgeClient = $null
 $script:Result = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
     status = 'failed'
     summary = 'Piston extender validation did not complete.'
     startedAtUtc = [DateTime]::UtcNow.ToString('o')
@@ -15,7 +14,7 @@ $script:Result = [ordered]@{
     worldName = $null
     gameProcessId = $null
     gameProcessClosed = $false
-    timingMode = 'server-tick-scoreboard'
+    timingMode = 'fabric-control-agent-end-server-tick'
     checks = [ordered]@{}
     observations = [ordered]@{}
     measurements = [ordered]@{}
@@ -25,14 +24,6 @@ $script:Result = [ordered]@{
 
 function Log([string]$Message) {
     Write-Output ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss.fff'), $Message)
-}
-function Read-SharedText([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return '' }
-    $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
-    try {
-        $reader = New-Object IO.StreamReader($fs)
-        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
-    } finally { $fs.Dispose() }
 }
 function Copy-Tree([string]$Source,[string]$Destination) {
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
@@ -77,38 +68,11 @@ function Download-File([string]$Url,[string]$Path) {
 }
 function Ensure-Mod([string]$Mods,[string]$Name,[string]$Url) {
     New-Item -ItemType Directory -Path $Mods -Force | Out-Null
-    if (-not (Get-ChildItem -LiteralPath $Mods -Filter "*$Name*.jar" -ErrorAction SilentlyContinue)) {
+    $stem = [IO.Path]::GetFileNameWithoutExtension($Name)
+    if (-not (Get-ChildItem -LiteralPath $Mods -Filter "*$stem*.jar" -File -ErrorAction SilentlyContinue)) {
         $target = Join-Path $Mods $Name
         Download-File $Url $target
     }
-}
-function Get-Block([int]$X,[int]$Y,[int]$Z) {
-    $command = "world.getBlock($X,$Y,$Z)"
-    $script:BridgeWriter.WriteLine($command)
-    $value = $script:BridgeReader.ReadLine()
-    if ([string]::IsNullOrWhiteSpace($value)) { return 'minecraft:air' }
-    return $value.Trim()
-}
-function Bridge-Send([string]$Command) {
-    $script:BridgeWriter.WriteLine($Command)
-}
-function Wait-ForBridge([int]$TimeoutSeconds) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        try {
-            $client = New-Object Net.Sockets.TcpClient
-            $client.ReceiveTimeout = 5000
-            $client.SendTimeout = 5000
-            $client.Connect('127.0.0.1',4711)
-            $script:BridgeClient = $client
-            $stream = $client.GetStream()
-            $script:BridgeWriter = New-Object IO.StreamWriter($stream,[Text.UTF8Encoding]::new($false)) 
-            $script:BridgeWriter.AutoFlush = $true
-            $script:BridgeReader = New-Object IO.StreamReader($stream,[Text.UTF8Encoding]::new($false))
-            return
-        } catch { Start-Sleep -Milliseconds 500 }
-    }
-    throw 'MCAPIBridge did not open its local port 4711 before timeout.'
 }
 function Wait-ForWindow([string]$InstancePath,[int]$TimeoutSeconds) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
@@ -126,61 +90,6 @@ function Wait-ForWindow([string]$InstancePath,[int]$TimeoutSeconds) {
     }
     throw 'Minecraft window was not detected.'
 }
-function Wait-LogMarker([string]$LogPath,[string]$Marker,[int]$TimeoutSeconds) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        if ((Read-SharedText $LogPath).Contains($Marker)) { return $true }
-        Start-Sleep -Milliseconds 250
-    }
-    return $false
-}
-function Get-TickCount([string]$LogPath) {
-    $before = (Read-SharedText $LogPath).Length
-    Bridge-Send 'server.runCommand(scoreboard players get #mbl_ticks mbl_clock)'
-    $deadline = (Get-Date).AddSeconds(4)
-    while ((Get-Date) -lt $deadline) {
-        $current = Read-SharedText $LogPath
-        if ($current.Length -gt $before) {
-            $tail = $current.Substring($before)
-            $matches = [regex]::Matches($tail, '(?:score of #mbl_ticks is|#mbl_ticks has) ([0-9]+)(?: \[mbl_clock\])?')
-            if ($matches.Count -gt 0) { return [int]$matches[$matches.Count - 1].Groups[1].Value }
-        }
-        Start-Sleep -Milliseconds 20
-    }
-    throw 'Could not read the datapack server tick counter from latest.log.'
-}
-function Wait-ForTick([int]$Target,[string]$LogPath,[int]$TimeoutSeconds=30) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    $observed = -1
-    while ((Get-Date) -lt $deadline) {
-        $observed = Get-TickCount $LogPath
-        if ($observed -ge $Target) { return $observed }
-        Start-Sleep -Milliseconds 20
-    }
-    throw "Timed out waiting for server tick $Target; last observed $observed."
-}
-function Assert-LeverState([string]$Name,[bool]$Powered,[string]$LogPath) {
-    $token = 'MBL_LEVER_' + [guid]::NewGuid().ToString('N')
-    $state = if ($Powered) { 'true' } else { 'false' }
-    Bridge-Send "server.runCommand(execute if block 24 -32 118 minecraft:lever[powered=$state] run say $token)"
-    $passed = Wait-LogMarker $LogPath $token 4
-    $script:Result.observations[$Name] = [ordered]@{ expectedPowered = $Powered; passed = $passed }
-    return $passed
-}
-function Assert-Block([string]$Name,[int]$X,[int]$Y,[int]$Z,[string]$Expected) {
-    $actual = Get-Block $X $Y $Z
-    $script:Result.observations[$Name] = [ordered]@{ position = "$X $Y $Z"; expected = $Expected; actual = $actual; passed = ($actual -eq $Expected) }
-    return ($actual -eq $Expected)
-}
-function Assert-NoDiamond([string]$Name,[int]$FromZ,[int]$ToZ) {
-    $found = @()
-    for ($z=$FromZ; $z -ge $ToZ; $z--) {
-        $block = Get-Block 24 -30 $z
-        if ($block -eq 'minecraft:diamond_block') { $found += $z }
-    }
-    $script:Result.observations[$Name] = [ordered]@{ scanned = "24 -30 $FromZ through 24 -30 $ToZ"; diamondBlockZ = $found; passed = ($found.Count -eq 0) }
-    return ($found.Count -eq 0)
-}
 function Close-TestGame {
     if ($null -eq $script:GameProcess) { return }
     try {
@@ -193,13 +102,119 @@ function Close-TestGame {
     } catch { $script:Result.warnings += "Game shutdown: $($_.Exception.Message)" }
 }
 
+
+function Invoke-Agent([System.Collections.IDictionary]$Payload) {
+    if (-not $script:AgentToken -or $script:AgentPort -lt 1) { throw 'The MBL Control Agent session is not initialized.' }
+    $request = [ordered]@{ id = [guid]::NewGuid().ToString('N'); token = $script:AgentToken }
+    foreach ($key in $Payload.Keys) { $request[$key] = $Payload[$key] }
+    $json = ConvertTo-Json -InputObject $request -Depth 32 -Compress
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        $client.ReceiveTimeout = 125000
+        $client.SendTimeout = 10000
+        $client.Connect($script:AgentHost,[int]$script:AgentPort)
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 125000
+        $stream.WriteTimeout = 10000
+        $writer = New-Object IO.StreamWriter($stream,[Text.UTF8Encoding]::new($false))
+        $reader = New-Object IO.StreamReader($stream,[Text.UTF8Encoding]::new($false))
+        try {
+            $writer.WriteLine($json)
+            $writer.Flush()
+            $line = $reader.ReadLine()
+            if ([string]::IsNullOrWhiteSpace($line)) { throw 'The MBL Control Agent closed the connection without a response.' }
+            $response = ConvertFrom-Json -InputObject $line
+            if (-not $response.ok) { throw "MBL Control Agent error: $($response.error)" }
+            return $response.data
+        }
+        finally {
+            $reader.Dispose()
+            $writer.Dispose()
+        }
+    }
+    finally { $client.Close() }
+}
+
+function Initialize-Agent([string]$EndpointPath,[int]$TimeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path -LiteralPath $EndpointPath -PathType Leaf) {
+            try {
+                $endpoint = Get-Content -LiteralPath $EndpointPath -Raw | ConvertFrom-Json
+                if ($endpoint.host -ne '127.0.0.1' -or [int]$endpoint.protocolVersion -ne 1 -or
+                    [int]$endpoint.port -lt 1 -or [string]::IsNullOrWhiteSpace([string]$endpoint.token)) {
+                    throw 'Agent endpoint did not match the expected loopback protocol.'
+                }
+                $script:AgentHost = [string]$endpoint.host
+                $script:AgentPort = [int]$endpoint.port
+                $script:AgentToken = [string]$endpoint.token
+                $status = Invoke-Agent ([ordered]@{ op = 'status' })
+                if ([int]$status.protocolVersion -ne 1) { throw "Unsupported agent protocol: $($status.protocolVersion)" }
+                if (@($status.players).Count -lt 1) { throw 'The integrated server has no connected player.' }
+                $script:Result.observations.agent = [ordered]@{
+                    protocolVersion = $status.protocolVersion
+                    agentVersion = $status.agentVersion
+                    serverTickAtHandshake = $status.serverTick
+                    players = $status.players
+                    endpointHost = $script:AgentHost
+                    endpointPort = $script:AgentPort
+                }
+                return $status
+            }
+            catch {
+                Log "Waiting for MBL Control Agent readiness: $($_.Exception.Message)"
+            }
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    throw 'The MBL Control Agent did not publish a valid endpoint and player-ready handshake before timeout.'
+}
+
+function New-BlockPosition([int]$X,[int]$Y,[int]$Z) {
+    return [ordered]@{ x = $X; y = $Y; z = $Z }
+}
+
+function Get-SnapshotBlock($Snapshot,[int]$X,[int]$Y,[int]$Z) {
+    foreach ($block in $Snapshot.blocks) {
+        if ([int]$block.x -eq $X -and [int]$block.y -eq $Y -and [int]$block.z -eq $Z) { return $block }
+    }
+    throw "Snapshot omitted requested block position $X $Y $Z."
+}
+
+function Assert-LoadedBlock($Block,[string]$Name) {
+    if (-not $Block.loaded) { throw "Block observation '$Name' unavailable: chunk is not loaded." }
+    if (-not $Block.state) { throw "Block observation '$Name' did not contain a block state." }
+}
+
+function Get-DiamondZ($Snapshot,[int]$FromZ,[int]$ToZ) {
+    $found = New-Object 'System.Collections.Generic.List[int]'
+    for ($z=$FromZ; $z -ge $ToZ; $z--) {
+        $block = Get-SnapshotBlock $Snapshot 24 -30 $z
+        Assert-LoadedBlock $block "path-z$z"
+        if ($block.state.blockId -eq 'minecraft:diamond_block') { $found.Add($z) }
+    }
+    return @($found.ToArray())
+}
+
+function Get-AgentTask($ScheduledTask,[string]$Name) {
+    foreach ($task in $ScheduledTask) {
+        if ($task.name -eq $Name) { return $task }
+    }
+    throw "The MBL Control Agent did not return scheduled task '$Name'."
+}
+
+function Wait-AgentTask($Task,[string]$Name) {
+    if (-not $Task.taskId) { throw "Scheduled task '$Name' has no taskId." }
+    Log "Waiting for '$Name' at server tick $($Task.targetTick)."
+    return Invoke-Agent ([ordered]@{ op = 'awaitTask'; taskId = [string]$Task.taskId })
+}
+
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $provisionWatch = [Diagnostics.Stopwatch]::StartNew()
 $gameRoot = $null
 $instancePath = $null
 $instanceId = $null
 $worldFolder = $null
-$gameLog = $null
 $testSucceeded = $false
 
 try {
@@ -284,29 +299,34 @@ iconKey=default
     }
     Log 'Disabled narrator and set master volume to zero.'
 
-    $bridgeVersion = Invoke-RestMethod -Uri 'https://api.modrinth.com/v2/version/yPBGX7LO'
-    $bridgeFile = @($bridgeVersion.files | Where-Object primary | Select-Object -First 1)
-    if ($bridgeFile.Count -eq 0) { $bridgeFile = @($bridgeVersion.files | Select-Object -First 1) }
-    if ($bridgeFile.Count -eq 0) { throw 'Could not resolve the MCAPIBridge 26.3 Fabric file.' }
-    Ensure-Mod $mods 'mcapibridge-26.3.jar' $bridgeFile[0].url
+    $apiUri = 'https://api.modrinth.com/v2/project/P7dR8mSH/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D'
+    $apiVersions = Invoke-RestMethod -Uri $apiUri
+    if (-not $apiVersions -or $apiVersions.Count -eq 0) { throw 'Could not resolve Fabric API for Minecraft 26.3.' }
+    $apiRelease = @($apiVersions | Select-Object -First 1)
+    $apiFile = @($apiRelease[0].files | Where-Object primary | Select-Object -First 1)
+    if ($apiFile.Count -eq 0) { $apiFile = @($apiRelease[0].files | Select-Object -First 1) }
+    if ($apiFile.Count -eq 0) { throw 'Fabric API release has no downloadable file.' }
+    $installedApi = @(Get-ChildItem -LiteralPath $mods -Filter '*fabric-api*.jar' -File -ErrorAction SilentlyContinue)
+    if ($installedApi.Count -eq 0) {
+        $apiTarget = Join-Path $mods 'fabric-api-26.3.jar'
+        Download-File $apiFile[0].url $apiTarget
+        $script:Result.observations.fabricApi = (Get-Item -LiteralPath $apiTarget).Name
+    } else {
+        $script:Result.observations.fabricApi = $installedApi[0].Name
+    }
+
+    $agentSource = Join-Path $PSScriptRoot 'lib\MblControlAgent.jar'
+    if (-not (Test-Path -LiteralPath $agentSource -PathType Leaf)) {
+        throw 'The bundled MBL Control Agent JAR is missing. Rebuild the extension ZIP through GitHub Actions.'
+    }
+    $agentTarget = Join-Path $mods 'mbl-control-agent-0.1.0.jar'
+    Copy-Item -LiteralPath $agentSource -Destination $agentTarget -Force
+    $script:Result.observations.controlAgentJar = [IO.Path]::GetFileName($agentTarget)
 
     if ($script:Result.instanceMode -eq 'built-in') {
-        $apiUri = 'https://api.modrinth.com/v2/project/P7dR8mSH/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D'
-        $apiVersions = Invoke-RestMethod -Uri $apiUri
-        $apiFile = @($apiVersions[0].files | Where-Object primary | Select-Object -First 1)
-        if ($apiFile.Count -eq 0) { $apiFile = @($apiVersions[0].files | Select-Object -First 1) }
-        if ($apiFile.Count -eq 0) { throw 'Could not resolve Fabric API for Minecraft 26.3.' }
-        Ensure-Mod $mods 'fabric-api-26.3.jar' $apiFile[0].url
         Ensure-Mod $mods 'Gluon-Fabric-3.0.1.jar' 'https://www.curseforge.com/api/v1/mods/1508245/files/9964962/download'
     } else {
-        $script:Result.warnings += 'Existing-profile comparison runs add MCAPIBridge instrumentation. Keep this instrumentation consistent across compared runs.'
-        if (-not (Get-ChildItem -LiteralPath $mods -Filter '*fabric-api*.jar' -ErrorAction SilentlyContinue)) {
-            $apiUri = 'https://api.modrinth.com/v2/project/P7dR8mSH/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D'
-            $apiVersions = Invoke-RestMethod -Uri $apiUri
-            $apiFile = @($apiVersions[0].files | Where-Object primary | Select-Object -First 1)
-            if ($apiFile.Count -eq 0) { $apiFile = @($apiVersions[0].files | Select-Object -First 1) }
-            Ensure-Mod $mods 'fabric-api-26.3.jar' $apiFile[0].url
-        }
+        $script:Result.warnings += 'Keep mod versions identical when comparing runs that use the Control Agent.'
     }
 
     $extract = Join-Path $env:MBL_RUN_DIR 'world-extract'
@@ -320,21 +340,6 @@ iconKey=default
     $worldTarget = Join-Path $saves $worldFolder
     if (Test-Path -LiteralPath $worldTarget) { $worldFolder = $worldFolder + '-mbl-' + [guid]::NewGuid().ToString('N').Substring(0,5); $worldTarget = Join-Path $saves $worldFolder }
     Copy-Tree $worldSource $worldTarget
-    # Count real game ticks with a tiny 26.3 datapack tick function.
-    $tickPack = Join-Path $worldTarget 'datapacks\mbl_tick_counter'
-    New-Item -ItemType Directory -Path (Join-Path $tickPack 'data\mbl\function') -Force | Out-Null
-    New-Item -ItemType Directory -Path (Join-Path $tickPack 'data\minecraft\tags\function') -Force | Out-Null
-    @'
-{
-  "pack": {
-    "description": "MBL exact server tick counter",
-    "min_format": [121, 0],
-    "max_format": 121
-  }
-}
-'@ | Set-Content -LiteralPath (Join-Path $tickPack 'pack.mcmeta') -Encoding UTF8
-    'scoreboard players add #mbl_ticks mbl_clock 1' | Set-Content -LiteralPath (Join-Path $tickPack 'data\mbl\function\tick.mcfunction') -Encoding UTF8
-    '{"values":["mbl:tick"]}' | Set-Content -LiteralPath (Join-Path $tickPack 'data\minecraft\tags\function\tick.json') -Encoding UTF8
     $script:Result.worldName = $worldFolder
     $script:Result.instanceId = $instanceId
     $script:Result.artifacts += $worldTarget
@@ -342,125 +347,169 @@ iconKey=default
     $script:Result.measurements.provision_seconds = [math]::Round($provisionWatch.Elapsed.TotalSeconds,3)
     Log "Provisioned $instanceId with world $worldFolder."
 
-    $gameLog = Join-Path $gameRoot 'logs\latest.log'
+    # Clear a stale endpoint from a previous run. The agent publishes a fresh port and token on this launch.
+    $endpointPath = Join-Path $gameRoot 'config\mbl-control-agent\endpoint.json'
+    if (Test-Path -LiteralPath $endpointPath) { Remove-Item -LiteralPath $endpointPath -Force }
+
     $launchWatch = [Diagnostics.Stopwatch]::StartNew()
     $args = '-d "' + $dataRoot + '" -l "' + $instanceId + '" -w "' + $worldFolder + '"'
     $launcher = Start-Process -FilePath $prismExe -ArgumentList $args -PassThru
     Wait-ForWindow $instancePath 300
     $script:Result.gameProcessId = $script:GameProcess.Id
     $script:Result.measurements.window_seconds = [math]::Round($launchWatch.Elapsed.TotalSeconds,3)
-    if (-not (Wait-LogMarker $gameLog 'Reloading ResourceManager' 300)) {
-        $script:Result.warnings += 'ResourceManager marker was not observed before bridge startup.'
+
+    $status = Initialize-Agent $endpointPath 300
+    $script:Result.measurements.agent_ready_seconds = [math]::Round($launchWatch.Elapsed.TotalSeconds,3)
+    Log "MBL Control Agent ready at server tick $($status.serverTick)."
+    $playerName = [string](@($status.players)[0].name)
+    if ([string]::IsNullOrWhiteSpace($playerName)) { throw 'Could not determine a player name from the agent handshake.' }
+    $script:Result.observations.testPlayer = $playerName
+
+    $teleport = Invoke-Agent ([ordered]@{
+        op = 'teleportLook'
+        player = $playerName
+        x = 24.5; y = -31.0; z = 122.5
+        targetX = 24.5; targetY = -31.5; targetZ = 118.5
+    })
+    $script:Result.observations.playerPosition = $teleport
+
+    $initial = Invoke-Agent ([ordered]@{
+        op = 'snapshot'
+        positions = @((New-BlockPosition 24 -32 118),(New-BlockPosition 24 -30 16))
+    })
+    $initialLever = Get-SnapshotBlock $initial 24 -32 118
+    $initialDiamond = Get-SnapshotBlock $initial 24 -30 16
+    Assert-LoadedBlock $initialLever 'initial-lever'
+    Assert-LoadedBlock $initialDiamond 'initial-diamond'
+    $initialLeverPowered = [string]$initialLever.state.properties.powered
+    $script:Result.observations.initial = [ordered]@{
+        serverTick = $initial.serverTick
+        lever = $initialLever.state
+        diamondAtZ16 = $initialDiamond.state.blockId
     }
-    Wait-ForBridge 180
-    $script:Result.measurements.bridge_seconds = [math]::Round($launchWatch.Elapsed.TotalSeconds,3)
-    Log 'Minecraft window and MCAPIBridge detected.'
-    Bridge-Send 'server.runCommand(reload)'
-    Start-Sleep -Seconds 2
-    Bridge-Send 'server.runCommand(scoreboard objectives add mbl_clock dummy)'
-    Bridge-Send 'server.runCommand(scoreboard players set #mbl_ticks mbl_clock 0)'
-    Start-Sleep -Milliseconds 500
-    $tickStart = Get-TickCount $gameLog
-    $script:Result.observations.tickCounter = [ordered]@{
-        objective = 'mbl_clock'
-        fakePlayer = '#mbl_ticks'
-        initialValue = $tickStart
-        datapack = 'mbl_tick_counter'
-        datapackFormat = '121.0 (Minecraft 26.3)'
-    }
-    Log "Server tick counter active at $tickStart."
+    $script:Result.checks.initialLeverOff = ($initialLever.state.blockId -eq 'minecraft:lever' -and $initialLeverPowered -eq 'false')
+    $script:Result.checks.initialDiamondAtZ16 = ($initialDiamond.state.blockId -eq 'minecraft:diamond_block')
+    if (-not $script:Result.checks.initialLeverOff) { throw "Expected lever OFF at 24 -32 118; observed $($initialLever.state | ConvertTo-Json -Compress -Depth 8)." }
+    if (-not $script:Result.checks.initialDiamondAtZ16) { throw "Expected diamond block at 24 -30 16; observed $($initialDiamond.state.blockId)." }
 
-    Bridge-Send 'server.runCommand(tp @p 24 -31 121 facing 24.5 -31.5 118.5)'
-    Start-Sleep -Milliseconds 500
-    $script:Result.observations.playerView = [ordered]@{
-        position = '24 -31 122'
-        facingTarget = '24.5 -30.5 118.5'
-        leverClickTarget = '24.5 -31.5 118.5'
-        note = 'Player is at the requested position and looks at the block above the lever between interactions.'
-    }
+    $firstPositions = New-Object 'System.Collections.Generic.List[object]'
+    $firstPositions.Add((New-BlockPosition 24 -32 118))
+    $firstPositions.Add((New-BlockPosition 24 -30 116))
+    for ($z=115; $z -ge 16; $z--) { $firstPositions.Add((New-BlockPosition 24 -30 $z)) }
 
-    if (-not (Assert-Block 'initialLever' 24 -32 118 'minecraft:lever')) { throw 'Expected lever missing at 24 -32 118.' }
-    if (-not (Assert-LeverState 'initialLeverOff' $false $gameLog)) { throw 'Lever is not confirmed to be OFF at the start.' }
-    if (-not (Assert-Block 'initialDiamond' 24 -30 16 'minecraft:diamond_block')) { throw 'Expected initial diamond block missing at 24 -30 16.' }
+    $finalPositions = New-Object 'System.Collections.Generic.List[object]'
+    $finalPositions.Add((New-BlockPosition 24 -32 118))
+    $finalPositions.Add((New-BlockPosition 24 -30 16))
+    $finalPositions.Add((New-BlockPosition 24 -30 116))
+    for ($z=115; $z -ge 17; $z--) { $finalPositions.Add((New-BlockPosition 24 -30 $z)) }
 
-    Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class MblMouse {
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd,out RECT rect);
-  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd,ref System.Drawing.Point point);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
-  public static void AimAtCrosshairAndRightClick(IntPtr hWnd) {
-    RECT r; if (!GetClientRect(hWnd,out r)) throw new Exception("GetClientRect failed");
-    var p = new System.Drawing.Point((r.Right-r.Left)/2,(r.Bottom-r.Top)/2);
-    if (!ClientToScreen(hWnd,ref p)) throw new Exception("ClientToScreen failed");
-    if (!SetCursorPos(p.X,p.Y)) throw new Exception("SetCursorPos failed");
-    mouse_event(0x0008,0,0,0,UIntPtr.Zero); mouse_event(0x0010,0,0,0,UIntPtr.Zero);
-  }
-}
-'@
-    function Invoke-LeverClick {
-        [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
-        Bridge-Send 'server.runCommand(tp @p 24 -31 122 facing 24.5 -31.5 118.5)'
-        Start-Sleep -Milliseconds 400
-        [MblMouse]::AimAtCrosshairAndRightClick($script:GameProcess.MainWindowHandle)
-        Start-Sleep -Milliseconds 100
-        Bridge-Send 'server.runCommand(tp @p 24 -31 122 facing 24.5 -30.5 118.5)'
-    }
-    $firstTickBaseline = Get-TickCount $gameLog
-    Invoke-LeverClick
-    $firstTargetTick = $firstTickBaseline + 1
-    $firstObservedTick = Wait-ForTick $firstTargetTick $gameLog 10
-    $script:Result.checks.firstToggleObserved = $true
-    $script:Result.measurements.firstTickBaseline = $firstTickBaseline
-    $script:Result.measurements.firstTargetTick = $firstTargetTick
-    $script:Result.measurements.firstObservedTick = $firstObservedTick
-    $script:Result.measurements.firstObservedTickDelta = $firstObservedTick - $firstTickBaseline
-    $script:Result.checks.firstTickExact = ($firstObservedTick -eq $firstTargetTick)
-    if (-not $script:Result.checks.firstTickExact) { $script:Result.warnings += 'The counter is exact, but the bridge response arrived after the target tick.' }
-    $firstLeverOn = Assert-LeverState 'firstLeverOn' $true $gameLog
-    $firstOk = Assert-Block 'firstDestination' 24 -30 116 'minecraft:diamond_block'
-    $firstClear = Assert-NoDiamond 'firstPathClear' 115 16
-    $script:Result.checks.firstPhasePassed = ($firstLeverOn -and $firstOk -and $firstClear)
+    # First interaction on an END_SERVER_TICK boundary; all child tasks are anchored to that callback.
+    $firstToggleTask = Invoke-Agent ([ordered]@{
+        op = 'scheduleAfter'
+        afterTicks = 1
+        task = [ordered]@{
+            op = 'interact'
+            name = 'first-toggle'
+            player = $playerName
+            x = 24; y = -32; z = 118
+            expectedBlock = 'minecraft:lever'
+            expectedProperties = [ordered]@{ powered = 'false' }
+            scheduleAfter = @(
+                [ordered]@{
+                    afterTicks = 1
+                    task = [ordered]@{ op = 'snapshot'; name = 'first-observation'; positions = @($firstPositions.ToArray()) }
+                },
+                [ordered]@{
+                    afterTicks = 20
+                    task = [ordered]@{
+                        op = 'interact'
+                        name = 'second-toggle'
+                        player = $playerName
+                        x = 24; y = -32; z = 118
+                        expectedBlock = 'minecraft:lever'
+                        expectedProperties = [ordered]@{ powered = 'true' }
+                        scheduleAfter = @(
+                            [ordered]@{
+                                afterTicks = 302
+                                task = [ordered]@{
+                                    op = 'snapshot'
+                                    name = 'final-observation'
+                                    positions = @($finalPositions.ToArray())
+                                }
+                            }
+                        )
+                    }
+                }
+            )
+        }
+    })
+    $firstToggle = Wait-AgentTask $firstToggleTask 'first-toggle'
+    if (-not $firstToggle.accepted) { throw "First lever interaction was not accepted: $($firstToggle.interactionResult)." }
+    $script:Result.observations.firstInteraction = $firstToggle
+    $script:Result.measurements.firstToggleTick = $firstToggle.executedTick
 
-    Start-Sleep -Seconds 1
-    $secondTickBaseline = Get-TickCount $gameLog
-    Invoke-LeverClick
-    $secondTargetTick = $secondTickBaseline + 302
-    $secondObservedTick = Wait-ForTick $secondTargetTick $gameLog 60
-    $script:Result.measurements.secondTickBaseline = $secondTickBaseline
-    $script:Result.measurements.secondTargetTick = $secondTargetTick
-    $script:Result.measurements.secondObservedTick = $secondObservedTick
-    $script:Result.measurements.secondObservedTickDelta = $secondObservedTick - $secondTickBaseline
-    $script:Result.checks.secondTickRangeExact = ($secondObservedTick -eq $secondTargetTick)
-    if (-not $script:Result.checks.secondTickRangeExact) { $script:Result.warnings += 'The counter is exact, but the bridge response arrived after the 302-tick target.' }
-    $secondLeverOff = Assert-LeverState 'secondLeverOff' $false $gameLog
-    $finalOk = Assert-Block 'finalDestination' 24 -30 16 'minecraft:diamond_block'
-    $finalClear = Assert-NoDiamond 'finalPathClear' 116 17
-    $script:Result.checks.finalPhasePassed = ($secondLeverOff -and $finalOk -and $finalClear)
+    $firstTask = Get-AgentTask $firstToggle.scheduledTasks 'first-observation'
+    $secondToggleTask = Get-AgentTask $firstToggle.scheduledTasks 'second-toggle'
+    $firstObservation = Wait-AgentTask $firstTask 'first-observation'
+    $script:Result.observations.firstPhaseSnapshot = $firstObservation
+    $firstLever = Get-SnapshotBlock $firstObservation 24 -32 118
+    $firstDestination = Get-SnapshotBlock $firstObservation 24 -30 116
+    Assert-LoadedBlock $firstLever 'first-phase-lever'
+    Assert-LoadedBlock $firstDestination 'first-phase-destination'
+    $firstDiamondZ = Get-DiamondZ $firstObservation 115 16
+    $script:Result.observations.firstPathDiamondZ = $firstDiamondZ
+    $script:Result.checks.firstTickExact = ([bool]$firstObservation.tickExact -and [long]$firstObservation.executedTick -eq ([long]$firstToggle.executedTick + 1))
+    $script:Result.checks.firstLeverOn = ($firstLever.state.blockId -eq 'minecraft:lever' -and [string]$firstLever.state.properties.powered -eq 'true')
+    $script:Result.checks.firstDiamondAtZ116 = ($firstDestination.state.blockId -eq 'minecraft:diamond_block')
+    $script:Result.checks.firstPathClear = ($firstDiamondZ.Count -eq 0)
+    $script:Result.checks.firstPhasePassed = ($script:Result.checks.firstTickExact -and $script:Result.checks.firstLeverOn -and $script:Result.checks.firstDiamondAtZ116 -and $script:Result.checks.firstPathClear)
+    if (-not $script:Result.checks.firstTickExact) { $script:Result.warnings += 'First observation missed the exact +1 server-tick target.' }
 
-    Bridge-Send 'chat.post(done)'
-    Start-Sleep -Seconds 1
-    $testSucceeded = ($script:Result.checks.firstPhasePassed -and $script:Result.checks.finalPhasePassed)
-    if (-not $testSucceeded) { throw 'One or more piston extender behavior checks failed.' }
+    $secondToggle = Wait-AgentTask $secondToggleTask 'second-toggle'
+    $script:Result.observations.secondInteraction = $secondToggle
+    $script:Result.measurements.secondToggleTick = $secondToggle.executedTick
+    $script:Result.checks.secondToggleTickExact = ([bool]$secondToggle.tickExact -and [long]$secondToggle.executedTick -eq ([long]$firstToggle.executedTick + 20))
+    $script:Result.checks.secondInteractionAccepted = [bool]$secondToggle.accepted
+    $script:Result.checks.secondLeverOff = ([string]$secondToggle.after.properties.powered -eq 'false')
+    if (-not $secondToggle.accepted) { throw 'Second lever interaction was not accepted.' }
+
+    $finalTask = Get-AgentTask $secondToggle.scheduledTasks 'final-observation'
+    $finalObservation = Wait-AgentTask $finalTask 'final-observation'
+    $script:Result.observations.finalPhaseSnapshot = $finalObservation
+    $finalLever = Get-SnapshotBlock $finalObservation 24 -32 118
+    $finalDiamond = Get-SnapshotBlock $finalObservation 24 -30 16
+    Assert-LoadedBlock $finalLever 'final-phase-lever'
+    Assert-LoadedBlock $finalDiamond 'final-phase-destination'
+    $finalDiamondZ = Get-DiamondZ $finalObservation 116 17
+    $script:Result.observations.finalPathDiamondZ = $finalDiamondZ
+    $script:Result.checks.secondTickExact = ([bool]$finalObservation.tickExact -and [long]$finalObservation.executedTick -eq ([long]$secondToggle.executedTick + 302))
+    $script:Result.checks.finalLeverOff = ($finalLever.state.blockId -eq 'minecraft:lever' -and [string]$finalLever.state.properties.powered -eq 'false')
+    $script:Result.checks.finalDiamondAtZ16 = ($finalDiamond.state.blockId -eq 'minecraft:diamond_block')
+    $script:Result.checks.finalPathClear = ($finalDiamondZ.Count -eq 0)
+    $script:Result.checks.finalPhasePassed = ($script:Result.checks.secondTickExact -and $script:Result.checks.finalLeverOff -and $script:Result.checks.finalDiamondAtZ16 -and $script:Result.checks.finalPathClear)
+
+    $script:Result.measurements.firstTickDelta = [long]$firstObservation.executedTick - [long]$firstToggle.executedTick
+    $script:Result.measurements.secondToggleDelta = [long]$secondToggle.executedTick - [long]$firstToggle.executedTick
+    $script:Result.measurements.finalTickDelta = [long]$finalObservation.executedTick - [long]$secondToggle.executedTick
+    $script:Result.checks.behaviorPassed = ($script:Result.checks.firstPhasePassed -and $script:Result.checks.secondToggleTickExact -and $script:Result.checks.secondInteractionAccepted -and $script:Result.checks.secondLeverOff -and $script:Result.checks.finalPhasePassed)
+    if (-not $script:Result.checks.behaviorPassed) { throw 'One or more piston extender timing, lever-state, destination, or path-clearance checks failed.' }
+
+    Invoke-Agent ([ordered]@{ op = 'chat'; player = $playerName; message = 'done' }) | Out-Null
     $script:Result.status = 'passed'
-    $script:Result.summary = 'The lever interaction and both diamond-block position/path checks passed. A datapack scoreboard counted actual server ticks; the result records whether observation landed on the target tick.'
+    $script:Result.summary = 'Piston extender behavior passed. Both lever uses ran through the normal server-side block-use callback, and observations ran on exact integrated-server tick boundaries.'
+    Log 'Piston extender behavior validation passed.'
 }
+
 catch {
     $script:Result.status = 'failed'
     $script:Result.summary = $_.Exception.Message
     Log "FAIL: $($_.Exception.Message)"
 }
 finally {
-    if ($script:BridgeClient) { try { $script:BridgeClient.Close() } catch {} }
     Close-TestGame
     $watch.Stop()
     $script:Result.measurements.total_seconds = [math]::Round($watch.Elapsed.TotalSeconds,3)
     $script:Result.finishedAtUtc = [DateTime]::UtcNow.ToString('o')
-    if ($gameLog -and (Test-Path -LiteralPath $gameLog)) { $script:Result.artifacts += $gameLog }
     try {
         $json = $script:Result | ConvertTo-Json -Depth 16
         [IO.File]::WriteAllText($env:MBL_RESULT_PATH,$json,[Text.UTF8Encoding]::new($false))

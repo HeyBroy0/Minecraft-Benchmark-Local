@@ -397,6 +397,8 @@ public sealed class ExtensionRunner
             psi.Environment["MBL_RESULT_PATH"] = Path.Combine(runDirectory, "result.json");
             psi.Environment["MBL_SETTINGS_PATH"] = settingsSnapshot;
             psi.Environment["MBL_SELECTED_INSTANCE_ID"] = selectedInstanceId ?? "";
+            psi.Environment["MBL_SELECTED_INSTANCE_MODE"] = selectedInstanceId is null ? "built-in" : "copy";
+
             psi.Environment["MBL_APP_VERSION"] = "0.1.0";
 
             using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };

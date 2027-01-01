@@ -12,6 +12,8 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -356,7 +358,7 @@ public final class MblControlAgent implements ModInitializer {
         }
 
         BlockHitResult hit = new BlockHitResult(hitPosition, Direction.UP, pos, false);
-        InteractionResult result = before.useWithoutItem(level, player, hit);
+        InteractionResult result = player.gameMode.useItemOn(player, level, ItemStack.EMPTY, InteractionHand.MAIN_HAND, hit);
         BlockState after = level.getBlockState(pos);
         JsonObject data = new JsonObject();
         data.addProperty("player", player.getGameProfile().name());
@@ -405,13 +407,19 @@ public final class MblControlAgent implements ModInitializer {
             int z = (int) number(p, "z");
             requestedChunks.add(new net.minecraft.world.level.ChunkPos(x >> 4, z >> 4));
         }
+        if (requestedChunks.size() > 256) {
+            throw new IllegalArgumentException("prepareChunks supports at most 256 unique chunks per request (vanilla force-load limit).");
+        }
         JsonArray loaded = new JsonArray();
         preparedLevel = level;
         for (net.minecraft.world.level.ChunkPos chunkPos : requestedChunks) {
             long key = ((long) chunkPos.x() & 0xffffffffL) | ((long) chunkPos.z() << 32);
             boolean wasForced = level.getForceLoadedChunks().contains(key);
             if (!wasForced) {
-                level.setChunkForced(chunkPos.x(), chunkPos.z(), true);
+                boolean forced = level.setChunkForced(chunkPos.x(), chunkPos.z(), true);
+                if (!forced) {
+                    throw new IllegalStateException("Minecraft refused to force-load chunk " + chunkPos.x() + "," + chunkPos.z() + ".");
+                }
                 agentForcedChunks.add(chunkPos);
             }
             // Keep distant corridor chunks resident after this request returns.

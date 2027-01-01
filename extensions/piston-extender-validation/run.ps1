@@ -533,6 +533,12 @@ iconKey=default
             x = 24; y = -32; z = 118
             expectedBlock = 'minecraft:lever'
             expectedProperties = [ordered]@{ powered = 'false' }
+            scheduleAfter = @(
+                [ordered]@{
+                    afterTicks = 1
+                    task = [ordered]@{ op = 'snapshot'; name = 'first-observation'; positions = @($firstPositions.ToArray()) }
+                }
+            )
         }
     })
     $firstToggle = Wait-AgentTask $firstToggleTask 'first-toggle'
@@ -540,12 +546,8 @@ iconKey=default
     $script:Result.observations.firstInteraction = $firstToggle
     $script:Result.measurements.firstToggleTick = $firstToggle.executedTick
 
-    $firstObservationTask = Invoke-Agent ([ordered]@{
-        op = 'schedule'
-        targetTick = ([long]$firstToggle.executedTick + 1)
-        task = [ordered]@{ op = 'snapshot'; name = 'first-observation'; positions = @($firstPositions.ToArray()) }
-    })
-    $firstObservation = Wait-AgentTask $firstObservationTask 'first-observation'
+    $firstTask = Get-AgentTask $firstToggle.scheduledTasks 'first-observation'
+    $firstObservation = Wait-AgentTask $firstTask 'first-observation'
     $script:Result.observations.firstPhaseSnapshot = $firstObservation
     $firstLever = Get-SnapshotBlock $firstObservation 24 -32 118
     $firstDestination = Get-SnapshotBlock $firstObservation 24 -30 116

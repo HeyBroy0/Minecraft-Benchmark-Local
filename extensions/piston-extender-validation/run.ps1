@@ -15,7 +15,7 @@ $script:Result = [ordered]@{
     worldName = $null
     gameProcessId = $null
     gameProcessClosed = $false
-    timingMode = 'approximate-wall-clock-20tps'
+    timingMode = 'server-tick-scoreboard'
     checks = [ordered]@{}
     observations = [ordered]@{}
     measurements = [ordered]@{}
@@ -133,6 +133,31 @@ function Wait-LogMarker([string]$LogPath,[string]$Marker,[int]$TimeoutSeconds) {
         Start-Sleep -Milliseconds 250
     }
     return $false
+}
+function Get-TickCount([string]$LogPath) {
+    $before = (Read-SharedText $LogPath).Length
+    Bridge-Send 'server.runCommand(scoreboard players get #mbl_ticks mbl_clock)'
+    $deadline = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $deadline) {
+        $current = Read-SharedText $LogPath
+        if ($current.Length -gt $before) {
+            $tail = $current.Substring($before)
+            $matches = [regex]::Matches($tail, '#mbl_ticks has ([0-9]+) \\[mbl_clock\\]')
+            if ($matches.Count -gt 0) { return [int]$matches[$matches.Count - 1].Groups[1].Value }
+        }
+        Start-Sleep -Milliseconds 20
+    }
+    throw 'Could not read the datapack server tick counter from latest.log.'
+}
+function Wait-ForTick([int]$Target,[string]$LogPath,[int]$TimeoutSeconds=30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $observed = -1
+    while ((Get-Date) -lt $deadline) {
+        $observed = Get-TickCount $LogPath
+        if ($observed -ge $Target) { return $observed }
+        Start-Sleep -Milliseconds 20
+    }
+    throw "Timed out waiting for server tick $Target; last observed $observed."
 }
 function Assert-LeverState([string]$Name,[bool]$Powered,[string]$LogPath) {
     $token = 'MBL_LEVER_' + [guid]::NewGuid().ToString('N')
@@ -295,6 +320,21 @@ iconKey=default
     $worldTarget = Join-Path $saves $worldFolder
     if (Test-Path -LiteralPath $worldTarget) { $worldFolder = $worldFolder + '-mbl-' + [guid]::NewGuid().ToString('N').Substring(0,5); $worldTarget = Join-Path $saves $worldFolder }
     Copy-Tree $worldSource $worldTarget
+    # Count real game ticks with a tiny 26.3 datapack tick function.
+    $tickPack = Join-Path $worldTarget 'datapacks\mbl_tick_counter'
+    New-Item -ItemType Directory -Path (Join-Path $tickPack 'data\mbl\function') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $tickPack 'data\minecraft\tags\function') -Force | Out-Null
+    @'
+{
+  "pack": {
+    "description": "MBL exact server tick counter",
+    "min_format": [121, 0],
+    "max_format": 121
+  }
+}
+'@ | Set-Content -LiteralPath (Join-Path $tickPack 'pack.mcmeta') -Encoding UTF8
+    'scoreboard players add #mbl_ticks mbl_clock 1' | Set-Content -LiteralPath (Join-Path $tickPack 'data\mbl\function\tick.mcfunction') -Encoding UTF8
+    '{"values":["mbl:tick"]}' | Set-Content -LiteralPath (Join-Path $tickPack 'data\minecraft\tags\function\tick.json') -Encoding UTF8
     $script:Result.worldName = $worldFolder
     $script:Result.instanceId = $instanceId
     $script:Result.artifacts += $worldTarget
@@ -315,14 +355,28 @@ iconKey=default
     Wait-ForBridge 180
     $script:Result.measurements.bridge_seconds = [math]::Round($launchWatch.Elapsed.TotalSeconds,3)
     Log 'Minecraft window and MCAPIBridge detected.'
+    Bridge-Send 'server.runCommand(reload)'
+    Start-Sleep -Seconds 2
+    Bridge-Send 'server.runCommand(scoreboard objectives add mbl_clock dummy)'
+    Bridge-Send 'server.runCommand(scoreboard players set #mbl_ticks mbl_clock 0)'
+    Start-Sleep -Milliseconds 500
+    $tickStart = Get-TickCount $gameLog
+    $script:Result.observations.tickCounter = [ordered]@{
+        objective = 'mbl_clock'
+        fakePlayer = '#mbl_ticks'
+        initialValue = $tickStart
+        datapack = 'mbl_tick_counter'
+        datapackFormat = '121.0 (Minecraft 26.3)'
+    }
+    Log "Server tick counter active at $tickStart."
 
-    # Place the player beside the lever and aim at the block directly above it.
-    Bridge-Send 'server.runCommand(tp @p 24 -31 120 facing 24.5 -30.5 118.5)'
+    Bridge-Send 'server.runCommand(tp @p 24 -31 122 facing 24.5 -31.5 118.5)'
     Start-Sleep -Milliseconds 500
     $script:Result.observations.playerView = [ordered]@{
-        position = '24 -31 120'
+        position = '24 -31 122'
         facingTarget = '24.5 -30.5 118.5'
-        note = 'Player remains beside the lever so the lever and piston line are visible during the test.'
+        leverClickTarget = '24.5 -31.5 118.5'
+        note = 'Player is at the requested position and looks at the block above the lever between interactions.'
     }
 
     if (-not (Assert-Block 'initialLever' 24 -32 118 'minecraft:lever')) { throw 'Expected lever missing at 24 -32 118.' }
@@ -333,36 +387,56 @@ iconKey=default
 using System;
 using System.Runtime.InteropServices;
 public static class MblMouse {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd,out RECT rect);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd,ref System.Drawing.Point point);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
-  public static void RightClick() { mouse_event(0x0008,0,0,0,UIntPtr.Zero); mouse_event(0x0010,0,0,0,UIntPtr.Zero); }
+  public static void AimAtCrosshairAndRightClick(IntPtr hWnd) {
+    RECT r; if (!GetClientRect(hWnd,out r)) throw new Exception("GetClientRect failed");
+    var p = new System.Drawing.Point((r.Right-r.Left)/2,(r.Bottom-r.Top)/2);
+    if (!ClientToScreen(hWnd,ref p)) throw new Exception("ClientToScreen failed");
+    if (!SetCursorPos(p.X,p.Y)) throw new Exception("SetCursorPos failed");
+    mouse_event(0x0008,0,0,0,UIntPtr.Zero); mouse_event(0x0010,0,0,0,UIntPtr.Zero);
+  }
 }
 '@
-    [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
-    Bridge-Send 'server.runCommand(tp @p 24 -31 120 facing 24.5 -30.5 118.5)'
-    Start-Sleep -Milliseconds 250
-    [MblMouse]::RightClick()
-    $firstToggle = [Diagnostics.Stopwatch]::StartNew()
-    Start-Sleep -Milliseconds 50
+    function Invoke-LeverClick {
+        [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
+        Bridge-Send 'server.runCommand(tp @p 24 -31 122 facing 24.5 -31.5 118.5)'
+        Start-Sleep -Milliseconds 400
+        [MblMouse]::AimAtCrosshairAndRightClick($script:GameProcess.MainWindowHandle)
+        Start-Sleep -Milliseconds 100
+        Bridge-Send 'server.runCommand(tp @p 24 -31 122 facing 24.5 -30.5 118.5)'
+    }
+    $firstTickBaseline = Get-TickCount $gameLog
+    Invoke-LeverClick
+    $firstTargetTick = $firstTickBaseline + 1
+    $firstObservedTick = Wait-ForTick $firstTargetTick $gameLog 10
     $script:Result.checks.firstToggleObserved = $true
-    $script:Result.checks.firstTickExact = $false
-    $script:Result.measurements.firstCheckDelay_ms = [math]::Round($firstToggle.Elapsed.TotalMilliseconds,1)
-    $script:Result.warnings += 'The first check is scheduled after a 50 ms wall-clock interval, not synchronized to a server tick counter.'
+    $script:Result.measurements.firstTickBaseline = $firstTickBaseline
+    $script:Result.measurements.firstTargetTick = $firstTargetTick
+    $script:Result.measurements.firstObservedTick = $firstObservedTick
+    $script:Result.measurements.firstObservedTickDelta = $firstObservedTick - $firstTickBaseline
+    $script:Result.checks.firstTickExact = ($firstObservedTick -eq $firstTargetTick)
+    if (-not $script:Result.checks.firstTickExact) { $script:Result.warnings += 'The counter is exact, but the bridge response arrived after the target tick.' }
     $firstLeverOn = Assert-LeverState 'firstLeverOn' $true $gameLog
     $firstOk = Assert-Block 'firstDestination' 24 -30 116 'minecraft:diamond_block'
     $firstClear = Assert-NoDiamond 'firstPathClear' 115 16
     $script:Result.checks.firstPhasePassed = ($firstLeverOn -and $firstOk -and $firstClear)
 
     Start-Sleep -Seconds 1
-    [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
-    Bridge-Send 'server.runCommand(tp @p 24 -31 120 facing 24.5 -30.5 118.5)'
-    Start-Sleep -Milliseconds 250
-    [MblMouse]::RightClick()
-    $secondToggle = [Diagnostics.Stopwatch]::StartNew()
-    Start-Sleep -Milliseconds 15100
-    $script:Result.measurements.secondPhase_wait_seconds = [math]::Round($secondToggle.Elapsed.TotalSeconds,3)
-    $script:Result.checks.secondTickRangeExact = $false
-    $script:Result.warnings += 'The second phase waits 15.1 seconds of wall time (nominally 302 ticks at 20 TPS); it does not count actual server ticks.'
+    $secondTickBaseline = Get-TickCount $gameLog
+    Invoke-LeverClick
+    $secondTargetTick = $secondTickBaseline + 302
+    $secondObservedTick = Wait-ForTick $secondTargetTick $gameLog 60
+    $script:Result.measurements.secondTickBaseline = $secondTickBaseline
+    $script:Result.measurements.secondTargetTick = $secondTargetTick
+    $script:Result.measurements.secondObservedTick = $secondObservedTick
+    $script:Result.measurements.secondObservedTickDelta = $secondObservedTick - $secondTickBaseline
+    $script:Result.checks.secondTickRangeExact = ($secondObservedTick -eq $secondTargetTick)
+    if (-not $script:Result.checks.secondTickRangeExact) { $script:Result.warnings += 'The counter is exact, but the bridge response arrived after the 302-tick target.' }
     $secondLeverOff = Assert-LeverState 'secondLeverOff' $false $gameLog
     $finalOk = Assert-Block 'finalDestination' 24 -30 16 'minecraft:diamond_block'
     $finalClear = Assert-NoDiamond 'finalPathClear' 116 17
@@ -373,7 +447,7 @@ public static class MblMouse {
     $testSucceeded = ($script:Result.checks.firstPhasePassed -and $script:Result.checks.finalPhasePassed)
     if (-not $testSucceeded) { throw 'One or more piston extender behavior checks failed.' }
     $script:Result.status = 'passed'
-    $script:Result.summary = 'The lever interaction and both diamond-block position/path checks passed. Tick timing is approximate and is not a cycle-exact validation.'
+    $script:Result.summary = 'The lever interaction and both diamond-block position/path checks passed. A datapack scoreboard counted actual server ticks; the result records whether observation landed on the target tick.'
 }
 catch {
     $script:Result.status = 'failed'

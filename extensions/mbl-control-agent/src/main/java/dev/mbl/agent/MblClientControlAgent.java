@@ -7,7 +7,7 @@ import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -45,7 +45,7 @@ public final class MblClientControlAgent implements ClientModInitializer {
     public void onInitializeClient() {
         ClientChunkEvents.CHUNK_LOAD.register((world, chunk) -> chunkLoadEvents++);
         ClientChunkEvents.CHUNK_UNLOAD.register((world, chunk) -> chunkUnloadEvents++);
-        WorldRenderEvents.END.register(context -> {
+        LevelRenderEvents.END_MAIN.register(context -> {
             Minecraft client = Minecraft.getInstance();
             if (allTargetChunksLoaded(client)) {
                 renderedFramesWithTargetsLoaded++;

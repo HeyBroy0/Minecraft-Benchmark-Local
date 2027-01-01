@@ -19,7 +19,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -291,9 +290,9 @@ public final class MblControlAgent implements ModInitializer {
         JsonArray players = new JsonArray();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             JsonObject p = new JsonObject();
-            p.addProperty("name", player.getGameProfile().getName());
+            p.addProperty("name", player.getGameProfile().name());
             p.addProperty("uuid", player.getUUID().toString());
-            p.addProperty("dimension", player.level().dimension().location().toString());
+            p.addProperty("dimension", player.level().dimension().identifier().toString());
             players.add(p);
         }
         data.add("players", players);
@@ -306,7 +305,7 @@ public final class MblControlAgent implements ModInitializer {
         player.lookAt(EntityAnchorArgument.Anchor.EYES,
                 new Vec3(decimal(request, "targetX"), decimal(request, "targetY"), decimal(request, "targetZ")));
         JsonObject data = new JsonObject();
-        data.addProperty("player", player.getGameProfile().getName());
+        data.addProperty("player", player.getGameProfile().name());
         data.addProperty("x", player.getX());
         data.addProperty("y", player.getY());
         data.addProperty("z", player.getZ());
@@ -344,7 +343,7 @@ public final class MblControlAgent implements ModInitializer {
         InteractionResult result = before.useWithoutItem(level, player, hit);
         BlockState after = level.getBlockState(pos);
         JsonObject data = new JsonObject();
-        data.addProperty("player", player.getGameProfile().getName());
+        data.addProperty("player", player.getGameProfile().name());
         data.addProperty("interactionTick", tick);
         data.addProperty("interactionResult", result.toString());
         data.addProperty("accepted", result.consumesAction());
@@ -383,22 +382,10 @@ public final class MblControlAgent implements ModInitializer {
         data.addProperty("z", pos.getZ());
         data.addProperty("blockId", BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString());
         JsonObject properties = new JsonObject();
-        for (Map.Entry<?, ?> entry : state.getValues().entrySet()) {
-            Object key = entry.getKey();
-            Object value = entry.getValue();
-            if (key instanceof Property<?> property && value instanceof Comparable<?> comparable) {
-                properties.addProperty(property.getName(), propertyValue(property, comparable));
-            } else {
-                properties.addProperty(key.toString(), String.valueOf(value));
-            }
-        }
+        state.getValues().forEach(value -> properties.addProperty(
+                value.property().getName(), value.valueName()));
         data.add("properties", properties);
         return data;
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private static String propertyValue(Property property, Comparable value) {
-        return property.getName(value);
     }
 
     private JsonObject chat(JsonObject request) {
@@ -407,7 +394,7 @@ public final class MblControlAgent implements ModInitializer {
         server.getPlayerList().broadcastSystemMessage(Component.literal(message), false);
         JsonObject data = new JsonObject();
         data.addProperty("sent", true);
-        data.addProperty("player", player.getGameProfile().getName());
+        data.addProperty("player", player.getGameProfile().name());
         data.addProperty("message", message);
         data.addProperty("serverTick", tick);
         return data;
@@ -419,7 +406,7 @@ public final class MblControlAgent implements ModInitializer {
             if (players.isEmpty()) throw new IllegalStateException("No player is connected.");
             return players.get(0);
         }
-        return players.stream().filter(p -> p.getGameProfile().getName().equalsIgnoreCase(name))
+        return players.stream().filter(p -> p.getGameProfile().name().equalsIgnoreCase(name))
                 .findFirst().orElseThrow(() -> new IllegalStateException("Player is not connected: " + name));
     }
 

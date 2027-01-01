@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "mbl-control-agent",
+  "version": "${version}",
+  "name": "MBL Control Agent",
+  "description": "Authenticated loopback control and tick-accurate observation for Minecraft Benchmark Local.",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.mbl.agent.MblControlAgent"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "26.3",
+    "fabric-api": "*",
+    "java": ">=25"
+  }
+}

@@ -6,5 +6,6 @@
   "description": "Clones a selected Fabric Prism profile, launches it through Prism CLI, measures the first game window and resource-ready heuristic, then closes only the test game process.",
   "category": "launcher",
   "entryPoint": "run.ps1",
-  "requiresPrismInstance": true
+  "requiresPrismInstance": true,
+  "instanceSelectionMode": "copy"
 }

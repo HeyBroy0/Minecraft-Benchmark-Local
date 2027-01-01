@@ -48,8 +48,10 @@ public sealed class InstanceSelectionDialog : Form
         layout.Controls.Add(_copy, 0, 3);
         layout.Controls.Add(_builtIn, 0, 4);
 
-        _use.Enabled = instances.Count > 0;
-        _copy.Enabled = instances.Count > 0;
+        var copyOnly = manifest.InstanceSelectionMode.Equals("copy", StringComparison.OrdinalIgnoreCase);
+        var useOnly = manifest.InstanceSelectionMode.Equals("use", StringComparison.OrdinalIgnoreCase);
+        _use.Enabled = instances.Count > 0 && !copyOnly;
+        _copy.Enabled = instances.Count > 0 && !useOnly;
         _builtIn.Enabled = manifest.AllowBuiltIn;
         if (manifest.InstanceSelectionMode.Equals("copy", StringComparison.OrdinalIgnoreCase)) _copy.Checked = true;
         else if (manifest.AllowBuiltIn && instances.Count == 0) _builtIn.Checked = true;

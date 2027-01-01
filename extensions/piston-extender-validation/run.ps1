@@ -370,7 +370,7 @@ iconKey=default
     }
     Log "Server tick counter active at $tickStart."
 
-    Bridge-Send 'server.runCommand(tp @p 24 -31 122 facing 24.5 -31.5 118.5)'
+    Bridge-Send 'server.runCommand(tp @p 24 -31 121 facing 24.5 -31.5 118.5)'
     Start-Sleep -Milliseconds 500
     $script:Result.observations.playerView = [ordered]@{
         position = '24 -31 122'

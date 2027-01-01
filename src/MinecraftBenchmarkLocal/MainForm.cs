@@ -457,16 +457,28 @@ public sealed class MainForm : Form
             return;
         }
 
-        var selected = _instanceGrid.CurrentRow?.DataBoundItem as PrismInstance;
-        if (package.Manifest.RequiresPrismInstance && selected is null)
+        PrismInstance? selected = null;
+        string? selectedMode = null;
+        var selectionRequired = package.Manifest.RequiresPrismInstance ||
+            !package.Manifest.InstanceSelectionMode.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+            package.Manifest.AllowBuiltIn;
+        if (selectionRequired)
         {
-            MessageBox.Show(this, "Select a Prism profile on the Instances tab first.", "Profile required", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            using var selectionDialog = new InstanceSelectionDialog(_instances, package.Manifest);
+            if (selectionDialog.ShowDialog(this) != DialogResult.OK) return;
+            selectedMode = selectionDialog.Selection.Mode;
+            if (selectionDialog.Selection.InstanceId is not null)
+                selected = _instances.FirstOrDefault(x => x.InstanceId == selectionDialog.Selection.InstanceId);
+            if (selectedMode != "built-in" && selected is null)
+            {
+                MessageBox.Show(this, "The selected Prism profile is no longer available. Refresh the profile list and try again.", "Profile unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
         }
 
         var answer = MessageBox.Show(
             this,
-            $"Run '{package.Manifest.Name}'?\r\n\r\nEntry point: {package.EntryPointPath}\r\nExtension code executes with your Windows-user permissions.\r\nSelected Prism profile: {selected?.InstanceId ?? "(none)"}",
+            $"Run '{package.Manifest.Name}'?\r\n\r\nEntry point: {package.EntryPointPath}\r\nExtension code executes with your Windows-user permissions.\r\nInstance mode: {selectedMode ?? "none"}\r\nSelected Prism profile: {selected?.InstanceId ?? "(built-in / none)"}",
             "Confirm extension execution",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning);
@@ -477,7 +489,7 @@ public sealed class MainForm : Form
         try
         {
             var settings = new AppSettings { PrismExecutable = _prismExeBox.Text.Trim(), PrismDataRoot = _prismRootBox.Text.Trim() };
-            var record = await _runner.RunAsync(package, settings, selected?.InstanceId, _runCancellation.Token);
+            var record = await _runner.RunAsync(package, settings, selected?.InstanceId, selectedMode, _runCancellation.Token);
             _log.Info($"Run folder: {record.RunDirectory}");
             RefreshRuns();
             RefreshDashboard();

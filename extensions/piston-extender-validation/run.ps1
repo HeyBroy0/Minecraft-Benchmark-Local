@@ -297,13 +297,15 @@ public static class MblMouse {
 }
 '@
     [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
-    Bridge-Send 'server.runCommand(tp @p ~ ~ ~ facing 24.5 -31.5 118.5)'
+    Bridge-Send 'server.runCommand(tp @p 24.5 -31 116.5 facing 24.5 -31.5 118.5)'
     Start-Sleep -Milliseconds 250
     [MblMouse]::RightClick()
     $firstToggle = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Milliseconds 50
     $script:Result.checks.firstToggleObserved = $true
+    $script:Result.checks.firstTickExact = $false
     $script:Result.measurements.firstCheckDelay_ms = [math]::Round($firstToggle.Elapsed.TotalMilliseconds,1)
+    $script:Result.warnings += 'The first check is scheduled after a 50 ms wall-clock interval, not synchronized to a server tick counter.'
     $firstOk = Assert-Block 'firstDestination' 24 -30 116 'minecraft:diamond_block'
     $firstClear = Assert-NoDiamond 'firstPathClear' 115 16
     $script:Result.checks.firstPhasePassed = ($firstOk -and $firstClear)
@@ -316,6 +318,8 @@ public static class MblMouse {
     $secondToggle = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Milliseconds 15000
     $script:Result.measurements.secondPhase_wait_seconds = [math]::Round($secondToggle.Elapsed.TotalSeconds,3)
+    $script:Result.checks.secondTickRangeExact = $false
+    $script:Result.warnings += 'The second phase waits 15.0 seconds of wall time (nominally 300 ticks at 20 TPS); it does not count actual server ticks.'
     $finalOk = Assert-Block 'finalDestination' 24 -30 16 'minecraft:diamond_block'
     $finalClear = Assert-NoDiamond 'finalPathClear' 116 17
     $script:Result.checks.finalPhasePassed = ($finalOk -and $finalClear)
@@ -325,7 +329,7 @@ public static class MblMouse {
     $testSucceeded = ($script:Result.checks.firstPhasePassed -and $script:Result.checks.finalPhasePassed)
     if (-not $testSucceeded) { throw 'One or more piston extender behavior checks failed.' }
     $script:Result.status = 'passed'
-    $script:Result.summary = 'The lever interaction and both diamond-block position/path checks passed.'
+    $script:Result.summary = 'The lever interaction and both diamond-block position/path checks passed. Tick timing is approximate and is not a cycle-exact validation.'
 }
 catch {
     $script:Result.status = 'failed'

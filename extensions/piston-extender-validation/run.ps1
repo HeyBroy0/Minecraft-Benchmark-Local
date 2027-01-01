@@ -373,8 +373,26 @@ iconKey=default
     })
     $script:Result.observations.playerPosition = $teleport
 
+    # The test corridor spans several chunks and may extend beyond the current simulation distance.
+    # Explicitly load every unique target chunk before reading or timing the machine.
+    $allTestPositions = New-Object 'System.Collections.Generic.List[object]'
+    $allTestPositions.Add((New-BlockPosition 24 -32 118))
+    for ($z=16; $z -le 118; $z++) { $allTestPositions.Add((New-BlockPosition 24 -30 $z)) }
+    $chunkPreparation = Invoke-Agent ([ordered]@{
+        op = 'prepareChunks'
+        player = $playerName
+        positions = @($allTestPositions.ToArray())
+    })
+    $script:Result.observations.chunkPreparation = $chunkPreparation
+    $unloadedChunks = @($chunkPreparation.chunks | Where-Object { -not $_.loaded })
+    if ($unloadedChunks.Count -gt 0) {
+        throw "Chunk preparation failed; these chunks remain unavailable: $($unloadedChunks | ConvertTo-Json -Compress -Depth 5)"
+    }
+    Log "Prepared $($chunkPreparation.requestedChunkCount) test chunks at server tick $($chunkPreparation.serverTick)."
+
     $initial = Invoke-Agent ([ordered]@{
         op = 'snapshot'
+        player = $playerName
         positions = @((New-BlockPosition 24 -32 118),(New-BlockPosition 24 -30 16))
     })
     $initialLever = Get-SnapshotBlock $initial 24 -32 118
@@ -433,6 +451,7 @@ iconKey=default
                                 afterTicks = 302
                                 task = [ordered]@{
                                     op = 'snapshot'
+                                    player = $playerName
                                     name = 'final-observation'
                                     positions = @($finalPositions.ToArray())
                                 }

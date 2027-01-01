@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "prism-launch-smoke",
+  "name": "Prism profile provisioning and launch smoke test",
+  "version": "1.0.0",
+  "description": "Clones a selected Fabric Prism profile, launches it through Prism CLI, measures the first game window and resource-ready heuristic, then closes only the test game process.",
+  "category": "launcher",
+  "entryPoint": "run.ps1",
+  "requiresPrismInstance": true
+}

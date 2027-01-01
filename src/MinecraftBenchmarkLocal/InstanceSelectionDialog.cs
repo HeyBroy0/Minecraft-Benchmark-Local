@@ -22,6 +22,8 @@ public sealed class InstanceSelectionDialog : Form
 
     public InstanceSelectionDialog(IReadOnlyList<PrismInstance> instances, ExtensionManifest manifest)
     {
+        var availableInstances = instances?.ToList() ?? new List<PrismInstance>();
+
         Text = "Select Minecraft instance";
         StartPosition = FormStartPosition.CenterParent;
         MinimumSize = new Size(640, 360);
@@ -38,11 +40,30 @@ public sealed class InstanceSelectionDialog : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var heading = new Label { Text = $"Choose how '{manifest.Name}' obtains its instance.", AutoSize = true, Font = new Font("Segoe UI Semibold", 12F), ForeColor = Color.White, Margin = new Padding(2, 2, 2, 12) };
+        var headingText = $"Choose how '{manifest.Name}' obtains its instance.";
+        if (availableInstances.Count == 0)
+        {
+            headingText += manifest.AllowBuiltIn
+                ? Environment.NewLine + "No existing Prism profiles were found. The built-in option can create one."
+                : Environment.NewLine + "No existing Prism profiles were found. Create or import a profile before running this extension.";
+        }
+
+        var heading = new Label { Text = headingText, AutoSize = true, Font = new Font("Segoe UI Semibold", 12F), ForeColor = Color.White, Margin = new Padding(2, 2, 2, 12) };
         layout.Controls.Add(heading, 0, 0);
-        _profiles.DataSource = instances.ToList();
-        _profiles.DisplayMember = "Name";
-        _profiles.SelectedIndex = instances.Count > 0 ? 0 : -1;
+
+        // Populate the ComboBox's item collection directly. A bound ComboBox can report an
+        // empty Items collection during startup even when the source list has entries; setting
+        // SelectedIndex to zero in that state throws ArgumentOutOfRangeException.
+        _profiles.DisplayMember = nameof(PrismInstance.Name);
+        _profiles.BeginUpdate();
+        _profiles.Items.Clear();
+        _profiles.Items.AddRange(availableInstances.Cast<object>().ToArray());
+        _profiles.EndUpdate();
+        _profiles.Enabled = _profiles.Items.Count > 0;
+        if (_profiles.Items.Count > 0)
+            _profiles.SelectedIndex = 0;
+        else
+            _profiles.SelectedIndex = -1;
         layout.Controls.Add(_profiles, 0, 1);
         layout.Controls.Add(_use, 0, 2);
         layout.Controls.Add(_copy, 0, 3);
@@ -50,19 +71,27 @@ public sealed class InstanceSelectionDialog : Form
 
         var copyOnly = manifest.InstanceSelectionMode.Equals("copy", StringComparison.OrdinalIgnoreCase);
         var useOnly = manifest.InstanceSelectionMode.Equals("use", StringComparison.OrdinalIgnoreCase);
-        _use.Enabled = instances.Count > 0 && !copyOnly;
-        _copy.Enabled = instances.Count > 0 && !useOnly;
+        var hasProfiles = _profiles.Items.Count > 0;
+        _use.Enabled = hasProfiles && !copyOnly;
+        _copy.Enabled = hasProfiles && !useOnly;
         _builtIn.Enabled = manifest.AllowBuiltIn;
-        if (manifest.InstanceSelectionMode.Equals("copy", StringComparison.OrdinalIgnoreCase)) _copy.Checked = true;
-        else if (manifest.AllowBuiltIn && instances.Count == 0) _builtIn.Checked = true;
-        else _use.Checked = true;
+
+        if (!hasProfiles && manifest.AllowBuiltIn)
+            _builtIn.Checked = true;
+        else if (copyOnly && _copy.Enabled)
+            _copy.Checked = true;
+        else if (_use.Enabled)
+            _use.Checked = true;
+        else if (_copy.Enabled)
+            _copy.Checked = true;
+
         _builtIn.Text = string.IsNullOrWhiteSpace(manifest.BuiltInDescription)
             ? "Built-in: create a fresh instance"
             : "Built-in: " + manifest.BuiltInDescription;
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-        var proceed = new Button { Text = "Continue", AutoSize = true };
+        var proceed = new Button { Text = "Continue", AutoSize = true, Enabled = hasProfiles || manifest.AllowBuiltIn };
         proceed.Click += (_, _) =>
         {
             if (_builtIn.Checked && manifest.AllowBuiltIn)
@@ -71,9 +100,15 @@ public sealed class InstanceSelectionDialog : Form
                 Selection = new InstanceSelectionResult { InstanceId = profile.InstanceId, Mode = _copy.Checked ? "copy" : "use" };
             else
             {
-                MessageBox.Show(this, "Select a profile or choose the built-in option.", "Instance required", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(
+                    this,
+                    "No usable Minecraft instance is selected. Select an existing Prism profile or choose the built-in option.",
+                    "Instance required",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
                 return;
             }
+
             DialogResult = DialogResult.OK;
             Close();
         };

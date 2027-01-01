@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "piston-extender-validation",
+  "name": "Fastest piston extender validation",
+  "version": "1.0.0",
+  "description": "Loads the supplied piston-extender world and validates the lever-driven diamond-block travel sequence using MCAPIBridge.",
+  "category": "behavior",
+  "entryPoint": "run.ps1",
+  "requiresPrismInstance": false,
+  "instanceSelectionMode": "optional",
+  "allowBuiltIn": true,
+  "builtInDescription": "Create Minecraft 26.3 + Fabric Loader 0.20.1 + Gluon 3.0.1"
+}

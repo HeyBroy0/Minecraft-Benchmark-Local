@@ -277,6 +277,7 @@ public final class MblControlAgent implements ModInitializer {
             case "teleportLook" -> teleport(request);
             case "interact" -> interact(request);
             case "snapshot" -> snapshot(request);
+            case "prepareChunks" -> prepareChunks(request);
             case "chat" -> chat(request);
             default -> throw new IllegalArgumentException("Unsupported operation: " + str(request, "op", ""));
         };
@@ -356,7 +357,7 @@ public final class MblControlAgent implements ModInitializer {
         JsonArray positions = request.getAsJsonArray("positions");
         if (positions == null || positions.size() > 4096) throw new IllegalArgumentException("snapshot requires up to 4096 positions.");
         JsonArray blocks = new JsonArray();
-        ServerLevel level = server.overworld();
+        ServerLevel level = player(str(request, "player", "")).level();
         for (JsonElement element : positions) {
             JsonObject p = element.getAsJsonObject();
             BlockPos pos = new BlockPos((int) number(p, "x"), (int) number(p, "y"), (int) number(p, "z"));
@@ -372,6 +373,39 @@ public final class MblControlAgent implements ModInitializer {
         JsonObject data = new JsonObject();
         data.addProperty("serverTick", tick);
         data.add("blocks", blocks);
+        return data;
+    }
+
+    private JsonObject prepareChunks(JsonObject request) {
+        ServerPlayer player = player(str(request, "player", ""));
+        JsonArray positions = request.getAsJsonArray("positions");
+        if (positions == null || positions.isEmpty() || positions.size() > 4096) {
+            throw new IllegalArgumentException("prepareChunks requires 1 to 4096 block positions.");
+        }
+        ServerLevel level = player.level();
+        java.util.Set<Long> requestedChunks = new java.util.LinkedHashSet<>();
+        for (JsonElement element : positions) {
+            JsonObject p = element.getAsJsonObject();
+            int x = (int) number(p, "x");
+            int z = (int) number(p, "z");
+            requestedChunks.add(net.minecraft.world.level.ChunkPos.asLong(x >> 4, z >> 4));
+        }
+        JsonArray loaded = new JsonArray();
+        for (long key : requestedChunks) {
+            net.minecraft.world.level.ChunkPos chunkPos = new net.minecraft.world.level.ChunkPos(key);
+            // getChunk synchronously loads or generates the full chunk on the server thread.
+            level.getChunk(chunkPos.x, chunkPos.z);
+            JsonObject item = new JsonObject();
+            item.addProperty("chunkX", chunkPos.x);
+            item.addProperty("chunkZ", chunkPos.z);
+            item.addProperty("loaded", level.hasChunkAt(new BlockPos(chunkPos.x << 4, player.blockPosition().getY(), chunkPos.z << 4)));
+            loaded.add(item);
+        }
+        JsonObject data = new JsonObject();
+        data.addProperty("serverTick", tick);
+        data.addProperty("dimension", level.dimension().identifier().toString());
+        data.addProperty("requestedChunkCount", requestedChunks.size());
+        data.add("chunks", loaded);
         return data;
     }
 

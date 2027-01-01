@@ -25,6 +25,9 @@ public sealed class MainForm : Form
     private readonly TextBox _prismExeBox = new() { Width = 520 };
     private readonly TextBox _prismRootBox = new() { Width = 520 };
     private readonly Label _dashboardText = new() { AutoSize = true, MaximumSize = new Size(850, 0), Font = new Font("Segoe UI", 10F) };
+    private readonly ComboBox _dashboardInstance = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 };
+    private readonly ComboBox _dashboardExtension = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 360 };
+    private readonly TextBox _dashboardLog = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = false, Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 19, 24), ForeColor = Color.FromArgb(205, 215, 228), Font = new Font("Consolas", 8.5F) };
     private readonly Label _status = new() { AutoSize = true, Text = "Ready" };
     private List<ExtensionPackage> _extensions = new();
     private List<PrismInstance> _instances = new();
@@ -60,6 +63,8 @@ public sealed class MainForm : Form
         Controls.Add(_tabs);
         Controls.Add(statusStrip);
         _log.MessageWritten += OnLogMessage;
+        _extensionGrid.CellDoubleClick += (_, _) => RunSelectedExtension(this, EventArgs.Empty);
+        _runGrid.CellDoubleClick += (_, _) => OpenSelectedRunSummaryOrFolder();
         Shown += (_, _) => RefreshAll();
         FormClosing += (_, _) => _runCancellation?.Cancel();
     }
@@ -67,26 +72,49 @@ public sealed class MainForm : Form
     private TabPage BuildDashboardPage()
     {
         var page = NewPage("Dashboard");
-        var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(28) };
-        var title = new Label { Text = "Benchmark workbench", AutoSize = true, Font = new Font("Segoe UI Semibold", 22F), ForeColor = Color.White, Location = new Point(28, 28) };
-        _dashboardText.Location = new Point(32, 92);
-        _dashboardText.Text = "Loading local configuration…";
-        var refresh = Button("Refresh", (_, _) => RefreshAll());
-        refresh.Location = new Point(28, 210);
-        var note = new Label
-        {
-            AutoSize = true,
-            MaximumSize = new Size(850, 0),
-            Location = new Point(32, 270),
-            ForeColor = Color.FromArgb(166, 178, 194),
-            Text = "The host manages extensions, Prism profiles, execution, logs, and results. Each extension owns its workload and measurements. Imported scripts run with your Windows-user permissions; inspect code before approving it."
-        };
-        panel.Controls.Add(title);
-        panel.Controls.Add(_dashboardText);
-        panel.Controls.Add(refresh);
-        panel.Controls.Add(note);
-        page.Controls.Add(panel);
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22), ColumnCount = 2, RowCount = 4 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var title = new Label { Text = "Benchmark workbench", AutoSize = true, Font = new Font("Segoe UI Semibold", 22F), ForeColor = Color.White, Margin = new Padding(4, 4, 4, 12) };
+        layout.Controls.Add(title, 0, 0);
+        layout.SetColumnSpan(title, 2);
+
+        _dashboardText.Margin = new Padding(4, 4, 4, 14);
+        layout.Controls.Add(_dashboardText, 0, 1);
+        layout.SetRowSpan(_dashboardText, 2);
+
+        var quick = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        quick.Controls.Add(new Label { Text = "Instance", AutoSize = true, Margin = new Padding(4, 10, 6, 4), ForeColor = ForeColor });
+        quick.Controls.Add(_dashboardInstance);
+        quick.Controls.Add(new Label { Text = "Extension", AutoSize = true, Margin = new Padding(4, 10, 6, 4), ForeColor = ForeColor });
+        quick.Controls.Add(_dashboardExtension);
+        quick.Controls.Add(Button("Run test", RunDashboardExtension));
+        quick.Controls.Add(Button("Refresh", (_, _) => RefreshAll()));
+        quick.Controls.Add(Button("Instances", (_, _) => _tabs.SelectedIndex = 2));
+        quick.Controls.Add(Button("Extensions", (_, _) => _tabs.SelectedIndex = 1));
+        layout.Controls.Add(quick, 1, 1);
+        layout.SetRowSpan(quick, 2);
+
+        var logTitle = new Label { Text = "Recent activity", AutoSize = true, Font = new Font("Segoe UI Semibold", 11F), ForeColor = Color.White, Margin = new Padding(4, 12, 4, 6) };
+        layout.Controls.Add(logTitle, 0, 3);
+        layout.Controls.Add(_dashboardLog, 1, 3);
+        page.Controls.Add(layout);
         return page;
+    }
+
+    private void RunDashboardExtension(object? sender, EventArgs e)
+    {
+        var selected = _dashboardExtension.SelectedItem as ExtensionPackage;
+        if (selected is null) return;
+        var row = _extensionGrid.Rows.Cast<DataGridViewRow>()
+            .FirstOrDefault(r => r.DataBoundItem is ExtensionGridRow x && x.Id == selected.Manifest.Id);
+        if (row is not null) _extensionGrid.CurrentCell = row.Cells[0];
+        RunSelectedExtension(sender, e);
     }
 
     private TabPage BuildExtensionsPage()
@@ -103,6 +131,9 @@ public sealed class MainForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.Controls.Add(toolbar, 0, 0);
         layout.Controls.Add(_extensionGrid, 0, 1);
+        _extensionGrid.ContextMenuStrip = BuildContextMenu(
+            ("Copy extension", (_, _) => CopySelectedExtension()),
+            ("Delete extension", (_, _) => DeleteSelectedExtension()));
         page.Controls.Add(layout);
         return page;
     }
@@ -119,6 +150,9 @@ public sealed class MainForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.Controls.Add(toolbar, 0, 0);
         layout.Controls.Add(_instanceGrid, 0, 1);
+        _instanceGrid.ContextMenuStrip = BuildContextMenu(
+            ("Copy instance", (_, _) => CopySelectedInstance()),
+            ("Delete instance", (_, _) => DeleteSelectedInstance()));
         page.Controls.Add(layout);
         return page;
     }
@@ -135,6 +169,10 @@ public sealed class MainForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.Controls.Add(toolbar, 0, 0);
         layout.Controls.Add(_runGrid, 0, 1);
+        _runGrid.ContextMenuStrip = BuildContextMenu(
+            ("Open summary / folder", (_, _) => OpenSelectedRunSummaryOrFolder()),
+            ("Copy result folder", (_, _) => CopySelectedRun()),
+            ("Delete result", (_, _) => DeleteSelectedRun()));
         page.Controls.Add(layout);
         return page;
     }
@@ -146,6 +184,10 @@ public sealed class MainForm : Form
         _logBox.ForeColor = Color.FromArgb(205, 215, 228);
         _logBox.Font = new Font("Consolas", 9F);
         _logBox.Text = File.Exists(_paths.LogFile) ? File.ReadAllText(_paths.LogFile) : "";
+        _logBox.ContextMenuStrip = BuildContextMenu(
+            ("Open logs folder", (_, _) => OpenFolder(_paths.LogsDirectory)),
+            ("Copy application log", (_, _) => CopyFileWithUniqueName(_paths.LogFile)),
+            ("Delete application log", (_, _) => DeleteApplicationLog()));
         page.Controls.Add(_logBox);
         return page;
     }
@@ -309,6 +351,9 @@ public sealed class MainForm : Form
             Id = p.Manifest.Id,
             Description = p.Manifest.Description
         }).ToList();
+        _dashboardExtension.DataSource = null;
+        _dashboardExtension.DataSource = _extensions.ToList();
+        _dashboardExtension.DisplayMember = "Manifest.Name";
         RefreshDashboard();
     }
 
@@ -319,6 +364,9 @@ public sealed class MainForm : Form
         _instances = _prism.Discover(_settings).ToList();
         _instanceGrid.DataSource = null;
         _instanceGrid.DataSource = _instances;
+        _dashboardInstance.DataSource = null;
+        _dashboardInstance.DataSource = _instances.ToList();
+        _dashboardInstance.DisplayMember = "Name";
         RefreshDashboard();
         if (_instances.Count == 0) SetStatus("No Prism profiles found. Check Settings.");
         else SetStatus($"{_instances.Count} Prism profile(s) found");
@@ -350,6 +398,14 @@ public sealed class MainForm : Form
             $"Prism executable: {(_settings.PrismExecutable.Length == 0 ? "Not configured" : _settings.PrismExecutable)}\r\n" +
             $"Prism data root: {(_settings.PrismDataRoot.Length == 0 ? "Not configured" : _settings.PrismDataRoot)}\r\n\r\n" +
             $"Portable app data: {_paths.DataDirectory}";
+        if (File.Exists(_paths.LogFile))
+        {
+            var lines = File.ReadAllLines(_paths.LogFile);
+            _dashboardLog.Text = string.Join(Environment.NewLine, lines.TakeLast(80));
+            _dashboardLog.SelectionStart = _dashboardLog.TextLength;
+            _dashboardLog.ScrollToCaret();
+        }
+        else _dashboardLog.Clear();
     }
 
     private int CountRunRecords() => Directory.EnumerateFiles(_paths.RunsDirectory, "run.json", SearchOption.AllDirectories).Count();
@@ -434,6 +490,123 @@ public sealed class MainForm : Form
             _runCancellation.Dispose();
             _runCancellation = null;
         }
+    }
+
+    private ContextMenuStrip BuildContextMenu(params (string Text, EventHandler Handler)[] items)
+    {
+        var menu = new ContextMenuStrip();
+        foreach (var item in items) menu.Items.Add(item.Text, null, item.Handler);
+        return menu;
+    }
+
+    private void CopySelectedExtension()
+    {
+        var row = _extensionGrid.CurrentRow?.DataBoundItem as ExtensionGridRow;
+        var source = row is null ? null : _extensions.FirstOrDefault(x => x.Manifest.Id == row.Id);
+        if (source is null) return;
+        var id = source.Manifest.Id + "-copy-" + Guid.NewGuid().ToString("N")[..6];
+        var destination = Path.Combine(_paths.ExtensionsDirectory, id);
+        CopyDirectory(source.DirectoryPath, destination);
+        var manifestPath = Path.Combine(destination, "manifest.json");
+        var manifest = JsonSerializer.Deserialize<ExtensionManifest>(File.ReadAllText(manifestPath)) ?? new ExtensionManifest();
+        manifest.Id = id;
+        manifest.Name += " (copy)";
+        File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+        RefreshExtensions();
+        _log.Info($"Copied extension {source.Manifest.Id} to {id}.");
+    }
+
+    private void DeleteSelectedExtension()
+    {
+        var row = _extensionGrid.CurrentRow?.DataBoundItem as ExtensionGridRow;
+        var package = row is null ? null : _extensions.FirstOrDefault(x => x.Manifest.Id == row.Id);
+        if (package is null || MessageBox.Show(this, $"Delete extension '{package.Manifest.Name}'?", "Confirm delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        Directory.Delete(package.DirectoryPath, true);
+        RefreshExtensions();
+        _log.Info($"Deleted extension {package.Manifest.Id}.");
+    }
+
+    private void CopySelectedInstance()
+    {
+        var source = _instanceGrid.CurrentRow?.DataBoundItem as PrismInstance;
+        if (source is null) return;
+        var destinationId = source.InstanceId + "-copy-" + Guid.NewGuid().ToString("N")[..6];
+        var destination = Path.Combine(_settings.PrismDataRoot, "instances", destinationId);
+        CopyDirectory(source.FolderPath, destination);
+        var cfg = Path.Combine(destination, "instance.cfg");
+        var lines = File.ReadAllLines(cfg).ToList();
+        var nameFound = false;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (lines[i].StartsWith("name=", StringComparison.OrdinalIgnoreCase)) { lines[i] = "name=" + source.Name + " (copy)"; nameFound = true; }
+            if (lines[i].StartsWith("uuid=", StringComparison.OrdinalIgnoreCase)) lines[i] = "uuid=" + Guid.NewGuid();
+        }
+        if (!nameFound) lines.Add("name=" + source.Name + " (copy)");
+        File.WriteAllLines(cfg, lines);
+        RefreshInstances();
+        _log.Info($"Copied Prism profile {source.InstanceId} to {destinationId}.");
+    }
+
+    private void DeleteSelectedInstance()
+    {
+        var selected = _instanceGrid.CurrentRow?.DataBoundItem as PrismInstance;
+        if (selected is null || MessageBox.Show(this, $"Permanently delete Prism instance '{selected.Name}' and its files?", "Confirm delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        Directory.Delete(selected.FolderPath, true);
+        RefreshInstances();
+        _log.Info($"Deleted Prism profile {selected.InstanceId}.");
+    }
+
+    private void CopySelectedRun()
+    {
+        if (_runGrid.CurrentRow?.DataBoundItem is not RunRecord run || !Directory.Exists(run.RunDirectory)) return;
+        var destination = Path.Combine(_paths.RunsDirectory, Path.GetFileName(run.RunDirectory) + "-copy-" + Guid.NewGuid().ToString("N")[..6]);
+        CopyDirectory(run.RunDirectory, destination);
+        RefreshRuns();
+    }
+
+    private void DeleteSelectedRun()
+    {
+        if (_runGrid.CurrentRow?.DataBoundItem is not RunRecord run || !Directory.Exists(run.RunDirectory)) return;
+        if (MessageBox.Show(this, $"Delete result '{run.RunId}'?", "Confirm delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        Directory.Delete(run.RunDirectory, true);
+        RefreshRuns();
+        _log.Info($"Deleted run {run.RunId}.");
+    }
+
+    private void DeleteApplicationLog()
+    {
+        if (!File.Exists(_paths.LogFile) || MessageBox.Show(this, "Delete the application log file?", "Confirm delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        File.Delete(_paths.LogFile);
+        _logBox.Clear();
+        RefreshDashboard();
+    }
+
+    private void CopyFileWithUniqueName(string path)
+    {
+        if (!File.Exists(path)) return;
+        var destination = Path.Combine(_paths.LogsDirectory, Path.GetFileNameWithoutExtension(path) + "-copy-" + Guid.NewGuid().ToString("N")[..6] + Path.GetExtension(path));
+        File.Copy(path, destination);
+        _log.Info($"Copied log to {destination}.");
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        if (Directory.Exists(destination)) throw new IOException($"Destination already exists: {destination}");
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+        foreach (var directory in Directory.EnumerateDirectories(source))
+            CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
+    }
+
+    private void OpenSelectedRunSummaryOrFolder()
+    {
+        if (_runGrid.CurrentRow?.DataBoundItem is not RunRecord run) return;
+        var summary = Path.Combine(run.RunDirectory, "summary.md");
+        if (File.Exists(summary))
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = summary, UseShellExecute = true });
+        else
+            OpenFolder(run.RunDirectory);
     }
 
     private void OpenSelectedInstanceFolder()

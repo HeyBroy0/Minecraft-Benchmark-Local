@@ -8,6 +8,9 @@
   "entrypoints": {
     "main": [
       "dev.mbl.agent.MblControlAgent"
+    ],
+    "client": [
+      "dev.mbl.agent.MblClientControlAgent"
     ]
   },
   "depends": {

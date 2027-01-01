@@ -46,6 +46,19 @@ function Get-ProfileName([string]$Cfg,[string]$Fallback) {
     foreach ($line in [IO.File]::ReadAllLines($Cfg)) { if ($line -match '^\s*name\s*=(.*)$') { return $Matches[1].Trim() } }
     return $Fallback
 }
+function Set-Option([string]$Path,[string]$Key,[string]$Value) {
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    $found = $false
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($line in [IO.File]::ReadAllLines($Path)) {
+            if ($line -match ('^\\s*' + [regex]::Escape($Key) + '\\s*[:=]')) {
+                if (-not $found) { $lines.Add($Key + ':' + $Value); $found = $true }
+            } else { $lines.Add($line) }
+        }
+    }
+    if (-not $found) { $lines.Add($Key + ':' + $Value) }
+    [IO.File]::WriteAllLines($Path,$lines.ToArray(),[Text.UTF8Encoding]::new($false))
+}
 function Set-Cfg([string]$Path,[string]$Key,[string]$Value) {
     $lines = New-Object 'System.Collections.Generic.List[string]'
     $found = $false
@@ -235,6 +248,17 @@ iconKey=default
     $mods = Join-Path $gameRoot 'mods'
     New-Item -ItemType Directory -Path $mods -Force | Out-Null
 
+    # Keep the run quiet and prevent narrator speech from obscuring the test.
+    $optionsPath = Join-Path $gameRoot 'options.txt'
+    Set-Option $optionsPath 'narrator' '0'
+    Set-Option $optionsPath 'soundCategory_master' '0.0'
+    $script:Result.observations.clientSettings = [ordered]@{
+        narrator = 'disabled'
+        masterVolume = '0.0'
+        optionsFile = $optionsPath
+    }
+    Log 'Disabled narrator and set master volume to zero.'
+
     $bridgeVersion = Invoke-RestMethod -Uri 'https://api.modrinth.com/v2/version/yPBGX7LO'
     $bridgeFile = @($bridgeVersion.files | Where-Object primary | Select-Object -First 1)
     if ($bridgeFile.Count -eq 0) { $bridgeFile = @($bridgeVersion.files | Select-Object -First 1) }
@@ -292,6 +316,15 @@ iconKey=default
     $script:Result.measurements.bridge_seconds = [math]::Round($launchWatch.Elapsed.TotalSeconds,3)
     Log 'Minecraft window and MCAPIBridge detected.'
 
+    # Place the player beside the lever and aim at the block directly above it.
+    Bridge-Send 'server.runCommand(tp @p 24 -31 120 facing 24.5 -30.5 118.5)'
+    Start-Sleep -Milliseconds 500
+    $script:Result.observations.playerView = [ordered]@{
+        position = '24 -31 120'
+        facingTarget = '24.5 -30.5 118.5'
+        note = 'Player remains beside the lever so the lever and piston line are visible during the test.'
+    }
+
     if (-not (Assert-Block 'initialLever' 24 -32 118 'minecraft:lever')) { throw 'Expected lever missing at 24 -32 118.' }
     if (-not (Assert-LeverState 'initialLeverOff' $false $gameLog)) { throw 'Lever is not confirmed to be OFF at the start.' }
     if (-not (Assert-Block 'initialDiamond' 24 -30 16 'minecraft:diamond_block')) { throw 'Expected initial diamond block missing at 24 -30 16.' }
@@ -306,7 +339,7 @@ public static class MblMouse {
 }
 '@
     [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
-    Bridge-Send 'server.runCommand(tp @p 24.5 -31 116.5 facing 24.5 -31.5 118.5)'
+    Bridge-Send 'server.runCommand(tp @p 24 -31 120 facing 24.5 -30.5 118.5)'
     Start-Sleep -Milliseconds 250
     [MblMouse]::RightClick()
     $firstToggle = [Diagnostics.Stopwatch]::StartNew()
@@ -322,7 +355,7 @@ public static class MblMouse {
 
     Start-Sleep -Seconds 1
     [void][MblMouse]::SetForegroundWindow($script:GameProcess.MainWindowHandle)
-    Bridge-Send 'server.runCommand(tp @p ~ ~ ~ facing 24.5 -31.5 118.5)'
+    Bridge-Send 'server.runCommand(tp @p 24 -31 120 facing 24.5 -30.5 118.5)'
     Start-Sleep -Milliseconds 250
     [MblMouse]::RightClick()
     $secondToggle = [Diagnostics.Stopwatch]::StartNew()

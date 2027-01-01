@@ -339,8 +339,23 @@ public final class MblControlAgent implements ModInitializer {
         BlockPos pos = new BlockPos((int) number(request, "x"), (int) number(request, "y"), (int) number(request, "z"));
         if (!level.hasChunkAt(pos)) throw new IllegalStateException("Interaction chunk is not loaded: " + pos);
         if (!player.mayInteract(level, pos)) throw new IllegalStateException("Player may not interact with " + pos);
-        Vec3 hitPosition = new Vec3(pos.getX() + .5, pos.getY() + .5, pos.getZ() + .5);
-        if (player.distanceToSqr(hitPosition) > 36.0) throw new IllegalStateException("Interaction target exceeds the six-block safety radius.");
+        Vec3 blockCenter = new Vec3(pos.getX() + .5, pos.getY() + .5, pos.getZ() + .5);
+        if (player.distanceToSqr(blockCenter) > 36.0) throw new IllegalStateException("Interaction target exceeds the six-block safety radius.");
+        double dx = player.getX() - blockCenter.x;
+        double dy = player.getY() - blockCenter.y;
+        double dz = player.getZ() - blockCenter.z;
+        Direction hitFace;
+        Vec3 hitPosition;
+        if (Math.abs(dx) >= Math.abs(dy) && Math.abs(dx) >= Math.abs(dz)) {
+            hitFace = dx >= 0 ? Direction.EAST : Direction.WEST;
+            hitPosition = new Vec3(pos.getX() + (dx >= 0 ? 1.0 : 0.0), blockCenter.y, blockCenter.z);
+        } else if (Math.abs(dy) >= Math.abs(dz)) {
+            hitFace = dy >= 0 ? Direction.UP : Direction.DOWN;
+            hitPosition = new Vec3(blockCenter.x, pos.getY() + (dy >= 0 ? 1.0 : 0.0), blockCenter.z);
+        } else {
+            hitFace = dz >= 0 ? Direction.SOUTH : Direction.NORTH;
+            hitPosition = new Vec3(blockCenter.x, blockCenter.y, pos.getZ() + (dz >= 0 ? 1.0 : 0.0));
+        }
 
         BlockState before = level.getBlockState(pos);
         String blockId = BuiltInRegistries.BLOCK.getKey(before.getBlock()).toString();
@@ -357,7 +372,7 @@ public final class MblControlAgent implements ModInitializer {
             }
         }
 
-        BlockHitResult hit = new BlockHitResult(hitPosition, Direction.UP, pos, false);
+        BlockHitResult hit = new BlockHitResult(hitPosition, hitFace, pos, false);
         InteractionResult result = player.gameMode.useItemOn(player, level, ItemStack.EMPTY, InteractionHand.MAIN_HAND, hit);
         BlockState after = level.getBlockState(pos);
         JsonObject data = new JsonObject();

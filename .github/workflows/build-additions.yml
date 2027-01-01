@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - app/base-application
+      - extensions/addition-builder
   workflow_dispatch:
 
 permissions:
@@ -19,17 +20,39 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle 9.6.0
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+
+      - name: Build MBL Control Agent
+        shell: pwsh
+        run: |
+          gradle -p ./extensions/mbl-control-agent clean build --no-daemon
+          $jar = Get-ChildItem ./extensions/mbl-control-agent/build/libs -Filter 'mbl-control-agent-*.jar' -File |
+            Where-Object { $_.Name -notlike '*-sources.jar' -and $_.Name -notlike '*-javadoc.jar' } |
+            Select-Object -First 1
+          if (-not $jar) { throw 'Fabric Control Agent JAR was not produced.' }
+          New-Item -ItemType Directory -Force ./extensions/piston-extender-validation/lib | Out-Null
+          Copy-Item -LiteralPath $jar.FullName -Destination ./extensions/piston-extender-validation/lib/MblControlAgent.jar -Force
+
       - name: Validate extension manifest and PowerShell syntax
         shell: pwsh
         run: |
-          foreach ($extension in @("piston-extender-validation")) {
-            $manifest = Get-Content "./extensions/$extension/manifest.json" -Raw | ConvertFrom-Json
-            if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne "run.ps1") { throw "Extension manifest schema check failed: $extension" }
-            $tokens = $null
-            $errors = $null
-            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/run.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
-            if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
-          }
+          $extension = 'piston-extender-validation'
+          $manifest = Get-Content "./extensions/$extension/manifest.json" -Raw | ConvertFrom-Json
+          if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne 'run.ps1') { throw "Extension manifest schema check failed: $extension" }
+          if (-not (Test-Path "./extensions/$extension/lib/MblControlAgent.jar")) { throw 'Control Agent JAR is missing from extension staging.' }
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/run.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
 
       - name: Package selected extension
         shell: pwsh
@@ -41,7 +64,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Piston-Extender-Validation-extension
-          path: |
-            artifacts/Piston-Extender-Validation-extension.zip
+          path: artifacts/Piston-Extender-Validation-extension.zip
           if-no-files-found: error
           retention-days: 30

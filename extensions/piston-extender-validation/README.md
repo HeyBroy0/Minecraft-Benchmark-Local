@@ -17,11 +17,11 @@ The Library archive is not embedded in the extension ZIP. When the test starts, 
 
 MCAPIBridge provides local TCP automation on port 4711. Its upstream documentation warns that the bridge grants connected local programs administrative command access; the extension therefore requires a loopback connection and refuses to connect to a non-local address. Do not expose the bridge port to a LAN or public network.
 
-The extension launches directly into the world using Prism's `--world` option. It then checks the expected starting blocks, aims the player at the lever and performs an in-game right-click, checks the first destination and cleared path, waits 20 nominal ticks, toggles again, and checks the final destination and cleared path. It sends `done` to chat and closes the test client.
+The extension launches directly into the world using Prism's `--world` option. It then checks the expected starting blocks, positions the player at `24 -31 122`, aims at the lever for an in-game right-click, then returns the view toward `24 -31 118`. The click is sent at the actual game-window crosshair. It checks the first destination and cleared path, then uses a datapack scoreboard incremented by the server's tick function to wait exactly 302 counted server ticks before toggling again and checking the final destination and cleared path. It sends `done` to chat and closes the test client.
 
 ## Timing qualification
 
-The first post-toggle check is made on the first bridge round-trip after a 50 ms tick interval. The second phase uses a 15.0–15.15 second nominal 20 TPS window. These are wall-clock approximations, not a hard server-tick counter. The JSON result records actual elapsed times and marks the timing mode as approximate. A future tick-counter adapter is needed before claiming cycle-exact tick validation on a lagging world.
+A bundled world datapack increments a scoreboard once per server tick (Minecraft 26.3 data-pack format 121.0). The test waits for a scoreboard target of +1 tick after the first toggle and +302 ticks after the second toggle; it does not convert seconds into ticks. The external bridge still has request/response latency, so the result records both the exact target and the tick count observed when the bridge returned. `firstTickExact` and `secondTickRangeExact` distinguish an exact observation from a late poll.
 
 ## Results
 

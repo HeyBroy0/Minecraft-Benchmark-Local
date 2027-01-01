@@ -1,0 +1,57 @@
+name: Build and validate benchmark additions
+
+on:
+  push:
+    branches:
+      - extensions/addition-builder
+  pull_request:
+    branches:
+      - app/base-application
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-package-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Validate extension manifest and PowerShell syntax
+        shell: pwsh
+        run: |
+          $manifest = Get-Content .extensionsprism-launch-smokemanifest.json -Raw | ConvertFrom-Json
+          if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne "run.ps1") { throw "Extension manifest schema check failed." }
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path .extensionsprism-launch-smokeun.ps1), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
+
+      - name: Build self-contained Windows x64 application
+        shell: pwsh
+        run: dotnet publish .srcMinecraftBenchmarkLocalMinecraftBenchmarkLocal.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None --output .artifactspublish
+
+      - name: Package extension and portable application
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .artifacts | Out-Null
+          Compress-Archive -Path .extensionsprism-launch-smoke* -DestinationPath .artifactsPrism-Launch-Smoke-extension.zip -Force
+          Copy-Item .README.md .artifactspublishREADME.txt
+          Compress-Archive -Path .artifactspublish* -DestinationPath .artifactsMinecraftBenchmarkLocal-win-x64.zip -Force
+
+      - name: Upload application and extension packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: MinecraftBenchmarkLocal-with-Prism-Launch-Smoke
+          path: |
+            artifacts/MinecraftBenchmarkLocal-win-x64.zip
+            artifacts/Prism-Launch-Smoke-extension.zip
+          if-no-files-found: error
+          retention-days: 30

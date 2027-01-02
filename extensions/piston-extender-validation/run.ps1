@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 function Log([string]$Message) { Write-Output ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss.fff'), $Message) }
+$comparisonResultPath = $env:MBL_RESULT_PATH
 $started = [DateTime]::UtcNow
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $comparison = [ordered]@{ schemaVersion=1; status='failed'; summary='Comparison did not complete.'; startedAtUtc=$started.ToString('o'); finishedAtUtc=$null; testPlan='Same piston world and exact tick-boundary procedure for both mod sets.'; variants=@(); parityAnalysis=@{}; warnings=@('Vanilla-control includes Fabric Loader, Fabric API and the MBL Control Agent for automation. It is vanilla game logic, not an unmodified vanilla distribution.') }
@@ -50,6 +51,6 @@ try {
 finally {
     $watch.Stop(); $comparison.measurements=[ordered]@{ total_seconds=[math]::Round($watch.Elapsed.TotalSeconds,3) }
     $comparison.finishedAtUtc=[DateTime]::UtcNow.ToString('o')
-    [IO.File]::WriteAllText($env:MBL_RESULT_PATH,($comparison | ConvertTo-Json -Depth 32),[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($comparisonResultPath,($comparison | ConvertTo-Json -Depth 32),[Text.UTF8Encoding]::new($false))
 }
 if ($comparison.status -eq 'passed') { exit 0 } else { exit 1 }

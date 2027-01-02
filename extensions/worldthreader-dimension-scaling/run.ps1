@@ -304,6 +304,7 @@ function Invoke-Scenario($Profile, [int]$ScenarioIndex, [int]$DimensionCount, $W
     $dimensionSpecs = New-Object 'System.Collections.Generic.List[object]'
     $fixtureNotes = New-Object 'System.Collections.Generic.List[string]'
     $setupWatch = [Diagnostics.Stopwatch]::StartNew()
+    $chunkPreparationSeconds = 0.0
     $measurement = $null
     $measurementStarted = $false
     $measurementStopped = $false
@@ -317,11 +318,14 @@ function Invoke-Scenario($Profile, [int]$ScenarioIndex, [int]$DimensionCount, $W
                     $chunkList.Add([ordered]@{ x = $centerChunkX + $dx; z = $centerChunkZ + $dz })
                 }
             }
+            $chunkWatch = [Diagnostics.Stopwatch]::StartNew()
             $prepared = Invoke-Agent ([ordered]@{
                 op = 'prepareDimensionChunks'
                 dimension = $dimension
                 chunks = @($chunkList.ToArray())
             })
+            $chunkWatch.Stop()
+            $chunkPreparationSeconds += $chunkWatch.Elapsed.TotalSeconds
             $expectedChunks = (2 * [int]$Workload.chunkRadius + 1) * (2 * [int]$Workload.chunkRadius + 1)
             if ([int]$prepared.requestedChunkCount -ne $expectedChunks -or @($prepared.chunks).Count -ne $expectedChunks) {
                 throw "Chunk preparation count mismatch for $dimension in $scenarioId."
@@ -426,6 +430,7 @@ function Invoke-Scenario($Profile, [int]$ScenarioIndex, [int]$DimensionCount, $W
             status = $scenarioStatus
             error = $null
             setupSeconds = [math]::Round($setupWatch.Elapsed.TotalSeconds, 3)
+            chunkPreparationSeconds = [math]::Round($chunkPreparationSeconds, 3)
             sampleSeconds = if ($null -eq $measurementWatch) { 0 } else { [math]::Round($measurementWatch.Elapsed.TotalSeconds, 3) }
             fixture = @($fixtureNotes.ToArray())
             chunkRelease = $release
@@ -442,6 +447,7 @@ function Invoke-Scenario($Profile, [int]$ScenarioIndex, [int]$DimensionCount, $W
             status = 'invalid'
             error = $_.Exception.Message
             setupSeconds = [math]::Round($setupWatch.Elapsed.TotalSeconds, 3)
+            chunkPreparationSeconds = [math]::Round($chunkPreparationSeconds, 3)
             sampleSeconds = if ($null -eq $measurementWatch) { 0 } else { [math]::Round($measurementWatch.Elapsed.TotalSeconds, 3) }
             fixture = @($fixtureNotes.ToArray())
             measurement = $measurement
@@ -558,7 +564,7 @@ function Write-ComparisonFiles {
     $lines.Add('- Minecraft 26.3; Fabric Loader 0.20.1; matched Fabric API and MBL Control Agent.')
     $lines.Add('- Control has no Worldthreader; candidate has Worldthreader 3.2.0.')
     $lines.Add('- One persistent game process per profile; nine scenarios per profile.')
-    $lines.Add('- Fixed 20-second measurement window; no warm-up or repeated blocks.')
+    $lines.Add('- Chunk force-load preparation is timed separately; the fixed 20-second measurement window captures dimension ticking and mixed ongoing world work.')
     $lines.Add('- Fixed work per active dimension, so total work increases with dimension count.')
     $lines.Add('- Dimension set: Overworld, Nether, and End.')
     $lines.Add('')
@@ -585,7 +591,7 @@ function Write-ComparisonFiles {
                 continue
             }
             $m = $scenario.measurement
-            $lines.Add("- **$profileName:** status $($scenario.status); setup $($scenario.setupSeconds)s; measured $(Get-Number ($m.elapsedMilliseconds / 1000.0))s; server ticks $($m.serverTickDelta); TPS $(Get-Number $m.serverTicksPerSecond); main-thread CPU $(Get-Number $m.serverThreadCpuMilliseconds) ms; dimension-worker CPU $(Get-Number $m.dimensionWorkerCpuMilliseconds) ms; total JVM thread CPU $(Get-Number $m.totalThreadCpuMilliseconds) ms; max overlap $($m.maxConcurrentDimensionTicks); distinct dimension tick threads $($m.distinctDimensionTickThreads).")
+            $lines.Add("- **$profileName:** status $($scenario.status); setup $($scenario.setupSeconds)s; chunk preparation $($scenario.chunkPreparationSeconds)s; measured $(Get-Number ($m.elapsedMilliseconds / 1000.0))s; server ticks $($m.serverTickDelta); TPS $(Get-Number $m.serverTicksPerSecond); main-thread CPU $(Get-Number $m.serverThreadCpuMilliseconds) ms; dimension-worker CPU $(Get-Number $m.dimensionWorkerCpuMilliseconds) ms; total JVM thread CPU $(Get-Number $m.totalThreadCpuMilliseconds) ms; max overlap $($m.maxConcurrentDimensionTicks); distinct dimension tick threads $($m.distinctDimensionTickThreads).")
             foreach ($fixture in @($scenario.fixture)) { $lines.Add("  - Fixture: $fixture") }
             foreach ($d in @($m.dimensions)) {
                 $threadText = @($d.tickThreads | ForEach-Object { "$($_.threadName)#$($_.threadId)" }) -join ', '
@@ -614,6 +620,7 @@ function Write-ComparisonFiles {
                 status = $scenario.status
                 dimensions = ($scenario.activeDimensions -join ';')
                 setup_seconds = $scenario.setupSeconds
+                chunk_preparation_seconds = $scenario.chunkPreparationSeconds
                 elapsed_ms = if ($null -eq $m) { $null } else { $m.elapsedMilliseconds }
                 server_ticks = if ($null -eq $m) { $null } else { $m.serverTickDelta }
                 server_tps = if ($null -eq $m) { $null } else { $m.serverTicksPerSecond }

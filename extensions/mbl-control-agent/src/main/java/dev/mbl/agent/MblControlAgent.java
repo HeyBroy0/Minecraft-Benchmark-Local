@@ -20,12 +20,16 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.lang.management.ThreadMXBean;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -41,7 +45,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.HexFormat;
@@ -58,6 +64,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class MblControlAgent implements ModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("MBL Control Agent");
@@ -77,6 +84,11 @@ public final class MblControlAgent implements ModInitializer {
     private ServerSocket listener;
     private ServerLevel preparedLevel;
     private final Set<net.minecraft.world.level.ChunkPos> agentForcedChunks = new HashSet<>();
+    private final Map<ServerLevel, Set<net.minecraft.world.level.ChunkPos>> dimensionForcedChunks = new ConcurrentHashMap<>();
+    private volatile BenchmarkCapture benchmarkCapture;
+    private volatile boolean benchmarkActive;
+    private final AtomicInteger activeDimensionTicks = new AtomicInteger();
+    private final AtomicInteger maxConcurrentDimensionTicks = new AtomicInteger();
     private ExecutorService acceptor;
     private ExecutorService clients;
 
@@ -85,6 +97,8 @@ public final class MblControlAgent implements ModInitializer {
         ServerLifecycleEvents.SERVER_STARTED.register(this::start);
         ServerLifecycleEvents.SERVER_STOPPING.register(ignored -> stop());
         ServerTickEvents.END_SERVER_TICK.register(this::endTick);
+        ServerTickEvents.START_WORLD_TICK.register(this::startWorldTick);
+        ServerTickEvents.END_WORLD_TICK.register(this::endWorldTick);
         LOG.info("MBL Control Agent loaded.");
     }
 
@@ -144,6 +158,17 @@ public final class MblControlAgent implements ModInitializer {
         }
         agentForcedChunks.clear();
         preparedLevel = null;
+        for (Map.Entry<ServerLevel, Set<net.minecraft.world.level.ChunkPos>> entry : dimensionForcedChunks.entrySet()) {
+            for (net.minecraft.world.level.ChunkPos pos : entry.getValue()) {
+                try { entry.getKey().setChunkForced(pos.x(), pos.z(), false); }
+                catch (Throwable error) { LOG.warn("Could not release dimension chunk {},{}.", pos.x(), pos.z(), error); }
+            }
+        }
+        dimensionForcedChunks.clear();
+        benchmarkActive = false;
+        benchmarkCapture = null;
+        activeDimensionTicks.set(0);
+        maxConcurrentDimensionTicks.set(0);
         close(listener);
         if (acceptor != null) acceptor.shutdownNow();
         if (clients != null) clients.shutdownNow();
@@ -295,6 +320,11 @@ public final class MblControlAgent implements ModInitializer {
             case "interact" -> interact(request);
             case "snapshot" -> snapshot(request);
             case "prepareChunks" -> prepareChunks(request);
+            case "prepareDimensionChunks" -> prepareDimensionChunks(request);
+            case "releaseDimensionChunks" -> releaseDimensionChunks(request);
+            case "runCommands" -> runCommands(request);
+            case "benchmarkStart" -> benchmarkStart(request);
+            case "benchmarkStop" -> benchmarkStop();
             case "chat" -> chat(request);
             default -> throw new IllegalArgumentException("Unsupported operation: " + str(request, "op", ""));
         };
@@ -459,6 +489,275 @@ public final class MblControlAgent implements ModInitializer {
         return data;
     }
 
+
+    private ServerLevel findDimension(String id) {
+        if (id == null || id.isBlank()) throw new IllegalArgumentException("Dimension identifier is required.");
+        for (ServerLevel level : server.getAllLevels()) {
+            if (id.equals(level.dimension().identifier().toString())) return level;
+        }
+        throw new IllegalArgumentException("Dimension is not available in this world: " + id);
+    }
+
+    private JsonObject prepareDimensionChunks(JsonObject request) {
+        String dimensionId = str(request, "dimension", "");
+        ServerLevel level = findDimension(dimensionId);
+        JsonArray chunks = request.getAsJsonArray("chunks");
+        if (chunks == null || chunks.isEmpty() || chunks.size() > 128) {
+            throw new IllegalArgumentException("prepareDimensionChunks requires 1 to 128 chunk coordinates.");
+        }
+        Set<net.minecraft.world.level.ChunkPos> owned =
+                dimensionForcedChunks.computeIfAbsent(level, ignored -> ConcurrentHashMap.newKeySet());
+        JsonArray loaded = new JsonArray();
+        for (JsonElement element : chunks) {
+            JsonObject item = element.getAsJsonObject();
+            int x = (int) number(item, "x");
+            int z = (int) number(item, "z");
+            net.minecraft.world.level.ChunkPos pos = new net.minecraft.world.level.ChunkPos(x, z);
+            long key = ((long) x & 0xffffffffL) | ((long) z << 32);
+            boolean wasForced = level.getForceLoadedChunks().contains(key);
+            if (!wasForced) {
+                if (!level.setChunkForced(x, z, true)) {
+                    throw new IllegalStateException("Minecraft refused to force-load " + dimensionId + " chunk " + x + "," + z + ".");
+                }
+                owned.add(pos);
+            }
+            level.getChunk(x, z);
+            JsonObject result = new JsonObject();
+            result.addProperty("chunkX", x);
+            result.addProperty("chunkZ", z);
+            result.addProperty("wasAlreadyForced", wasForced);
+            result.addProperty("loaded", true);
+            loaded.add(result);
+        }
+        JsonObject data = new JsonObject();
+        data.addProperty("dimension", dimensionId);
+        data.addProperty("requestedChunkCount", chunks.size());
+        data.addProperty("serverTick", tick);
+        data.add("chunks", loaded);
+        return data;
+    }
+
+    private JsonObject releaseDimensionChunks(JsonObject request) {
+        JsonArray dimensions = request.getAsJsonArray("dimensions");
+        Set<String> requested = new HashSet<>();
+        if (dimensions != null) {
+            for (JsonElement element : dimensions) requested.add(element.getAsString());
+        }
+        JsonObject released = new JsonObject();
+        for (Map.Entry<ServerLevel, Set<net.minecraft.world.level.ChunkPos>> entry : dimensionForcedChunks.entrySet()) {
+            String id = entry.getKey().dimension().identifier().toString();
+            if (!requested.isEmpty() && !requested.contains(id)) continue;
+            int count = 0;
+            for (net.minecraft.world.level.ChunkPos pos : entry.getValue()) {
+                if (entry.getKey().setChunkForced(pos.x(), pos.z(), false)) count++;
+            }
+            released.addProperty(id, count);
+            entry.getValue().clear();
+        }
+        return released;
+    }
+
+    private JsonObject runCommands(JsonObject request) {
+        String dimensionId = str(request, "dimension", "");
+        ServerLevel level = findDimension(dimensionId);
+        JsonArray commands = request.getAsJsonArray("commands");
+        if (commands == null || commands.isEmpty() || commands.size() > 128) {
+            throw new IllegalArgumentException("runCommands requires 1 to 128 commands.");
+        }
+        JsonArray results = new JsonArray();
+        for (JsonElement element : commands) {
+            String command = element.getAsString();
+            if (command.isBlank() || command.length() > 4096) {
+                throw new IllegalArgumentException("Command is empty or exceeds 4096 characters.");
+            }
+            int result = server.getCommands().performPrefixedCommand(
+                    server.createCommandSourceStack().withLevel(level).withPermission(4), command);
+            JsonObject item = new JsonObject();
+            item.addProperty("command", command);
+            item.addProperty("result", result);
+            results.add(item);
+        }
+        JsonObject data = new JsonObject();
+        data.addProperty("dimension", dimensionId);
+        data.addProperty("serverTick", tick);
+        data.add("commands", results);
+        return data;
+    }
+
+    private void startWorldTick(ServerLevel level) {
+        BenchmarkCapture capture = benchmarkCapture;
+        if (!benchmarkActive || capture == null) return;
+        DimensionStats stats = capture.dimensions.get(level.dimension().identifier().toString());
+        if (stats == null) return;
+        long now = System.nanoTime();
+        stats.currentTickStartNanos.set(now);
+        Thread thread = Thread.currentThread();
+        stats.threadIds.add(thread.getId());
+        stats.threadNames.put(thread.getId(), thread.getName());
+        int active = activeDimensionTicks.incrementAndGet();
+        maxConcurrentDimensionTicks.accumulateAndGet(active, Math::max);
+    }
+
+    private void endWorldTick(ServerLevel level) {
+        BenchmarkCapture capture = benchmarkCapture;
+        if (!benchmarkActive || capture == null) return;
+        DimensionStats stats = capture.dimensions.get(level.dimension().identifier().toString());
+        if (stats == null) return;
+        long startedAt = stats.currentTickStartNanos.getAndSet(0L);
+        if (startedAt != 0L) stats.worldTickNanos.addAndGet(System.nanoTime() - startedAt);
+        long worldTicks = stats.worldTicks.incrementAndGet();
+        Thread thread = Thread.currentThread();
+        stats.threadIds.add(thread.getId());
+        stats.threadNames.put(thread.getId(), thread.getName());
+
+        // A controlled light-source toggle keeps light-engine work active during the
+        // measurement window instead of measuring only a one-time setup operation.
+        if (!stats.lightPositions.isEmpty() && worldTicks % 5L == 0L) {
+            int index = (int) ((worldTicks / 5L - 1L) % stats.lightPositions.size());
+            BlockPos pos = stats.lightPositions.get(index);
+            BlockState current = level.getBlockState(pos);
+            BlockState next = current.isAir()
+                    ? Blocks.SEA_LANTERN.defaultBlockState()
+                    : Blocks.AIR.defaultBlockState();
+            if (level.setBlock(pos, next, 3)) stats.lightUpdates.incrementAndGet();
+        }
+        activeDimensionTicks.decrementAndGet();
+    }
+
+    private JsonObject benchmarkStart(JsonObject request) {
+        if (benchmarkActive) throw new IllegalStateException("A benchmark measurement is already active.");
+        JsonArray dimensionArray = request.getAsJsonArray("dimensions");
+        if (dimensionArray == null || dimensionArray.isEmpty() || dimensionArray.size() > 3) {
+            throw new IllegalArgumentException("benchmarkStart requires one to three dimensions.");
+        }
+        Map<String, DimensionStats> dimensions = new ConcurrentHashMap<>();
+        for (JsonElement element : dimensionArray) {
+            JsonObject item = element.getAsJsonObject();
+            String id = str(item, "dimension", "");
+            findDimension(id);
+            DimensionStats stats = new DimensionStats();
+            JsonArray lights = item.getAsJsonArray("lights");
+            if (lights != null) {
+                for (JsonElement lightElement : lights) {
+                    JsonObject light = lightElement.getAsJsonObject();
+                    stats.lightPositions.add(new BlockPos(
+                            (int) number(light, "x"),
+                            (int) number(light, "y"),
+                            (int) number(light, "z")));
+                }
+            }
+            dimensions.put(id, stats);
+        }
+        Thread thread = Thread.currentThread();
+        BenchmarkCapture capture = new BenchmarkCapture(
+                System.nanoTime(), tick, thread.getId(), currentThreadCpuSamples(), dimensions);
+        activeDimensionTicks.set(0);
+        maxConcurrentDimensionTicks.set(0);
+        benchmarkCapture = capture;
+        benchmarkActive = true;
+        JsonObject data = new JsonObject();
+        data.addProperty("started", true);
+        data.addProperty("startTick", tick);
+        data.addProperty("serverThreadId", thread.getId());
+        data.addProperty("serverThreadName", thread.getName());
+        data.addProperty("threadCpuTimeAvailable", capture.threadCpuBefore != null);
+        data.addProperty("dimensions", dimensions.size());
+        return data;
+    }
+
+    private JsonObject benchmarkStop() {
+        BenchmarkCapture capture = benchmarkCapture;
+        if (!benchmarkActive || capture == null) {
+            throw new IllegalStateException("No benchmark measurement is active.");
+        }
+        benchmarkActive = false;
+        Map<Long, ThreadCpuSample> after = currentThreadCpuSamples();
+        long elapsedNanos = Math.max(1L, System.nanoTime() - capture.startNanos);
+        long serverTicks = Math.max(0L, tick - capture.startTick);
+        long serverThreadCpu = 0L;
+        long totalThreadCpu = 0L;
+        long dimensionWorkerCpu = 0L;
+        Set<Long> dimensionThreadIds = new HashSet<>();
+        for (DimensionStats stats : capture.dimensions.values()) dimensionThreadIds.addAll(stats.threadIds);
+        JsonArray threadResults = new JsonArray();
+        if (after != null && capture.threadCpuBefore != null) {
+            for (Map.Entry<Long, ThreadCpuSample> entry : after.entrySet()) {
+                ThreadCpuSample before = capture.threadCpuBefore.get(entry.getKey());
+                if (before == null) continue;
+                long delta = Math.max(0L, entry.getValue().cpuNanos - before.cpuNanos);
+                totalThreadCpu += delta;
+                boolean isServerThread = entry.getKey() == capture.serverThreadId;
+                boolean isDimensionWorker = dimensionThreadIds.contains(entry.getKey()) && !isServerThread;
+                if (isServerThread) serverThreadCpu = delta;
+                if (isDimensionWorker) dimensionWorkerCpu += delta;
+                JsonObject thread = new JsonObject();
+                thread.addProperty("id", entry.getKey());
+                thread.addProperty("name", entry.getValue().name);
+                thread.addProperty("cpuMilliseconds", delta / 1_000_000.0);
+                thread.addProperty("serverThread", isServerThread);
+                thread.addProperty("dimensionWorker", isDimensionWorker);
+                threadResults.add(thread);
+            }
+        }
+
+        JsonArray dimensionResults = new JsonArray();
+        for (Map.Entry<String, DimensionStats> entry : capture.dimensions.entrySet()) {
+            DimensionStats stats = entry.getValue();
+            JsonObject item = new JsonObject();
+            item.addProperty("dimension", entry.getKey());
+            item.addProperty("worldTicks", stats.worldTicks.get());
+            item.addProperty("totalWorldTickMilliseconds", stats.worldTickNanos.get() / 1_000_000.0);
+            item.addProperty("averageWorldTickMilliseconds",
+                    stats.worldTicks.get() == 0 ? 0.0
+                            : stats.worldTickNanos.get() / 1_000_000.0 / stats.worldTicks.get());
+            item.addProperty("lightUpdatesCompleted", stats.lightUpdates.get());
+            JsonArray workers = new JsonArray();
+            for (Long id : stats.threadIds) {
+                JsonObject worker = new JsonObject();
+                worker.addProperty("threadId", id);
+                worker.addProperty("threadName", stats.threadNames.getOrDefault(id, ""));
+                worker.addProperty("serverThread", id == capture.serverThreadId);
+                workers.add(worker);
+            }
+            item.add("tickThreads", workers);
+            dimensionResults.add(item);
+        }
+
+        JsonObject data = new JsonObject();
+        data.addProperty("elapsedMilliseconds", elapsedNanos / 1_000_000.0);
+        data.addProperty("serverTickDelta", serverTicks);
+        data.addProperty("serverTicksPerSecond", serverTicks * 1_000_000_000.0 / elapsedNanos);
+        data.addProperty("serverThreadCpuMilliseconds", serverThreadCpu / 1_000_000.0);
+        data.addProperty("dimensionWorkerCpuMilliseconds", dimensionWorkerCpu / 1_000_000.0);
+        data.addProperty("totalThreadCpuMilliseconds", totalThreadCpu / 1_000_000.0);
+        data.addProperty("maxConcurrentDimensionTicks", maxConcurrentDimensionTicks.get());
+        data.addProperty("distinctDimensionTickThreads", dimensionThreadIds.size());
+        data.addProperty("threadCpuTimeAvailable", after != null && capture.threadCpuBefore != null);
+        data.addProperty("serverThreadId", capture.serverThreadId);
+        data.add("dimensions", dimensionResults);
+        data.add("threads", threadResults);
+        benchmarkCapture = null;
+        return data;
+    }
+
+    private Map<Long, ThreadCpuSample> currentThreadCpuSamples() {
+        ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+        if (!bean.isThreadCpuTimeSupported()) return null;
+        try {
+            if (!bean.isThreadCpuTimeEnabled()) bean.setThreadCpuTimeEnabled(true);
+        } catch (SecurityException ignored) { return null; }
+        if (!bean.isThreadCpuTimeEnabled()) return null;
+        long[] ids = bean.getAllThreadIds();
+        ThreadInfo[] infos = bean.getThreadInfo(ids);
+        Map<Long, ThreadCpuSample> samples = new HashMap<>();
+        for (int i = 0; i < ids.length; i++) {
+            if (infos[i] == null) continue;
+            long cpu = bean.getThreadCpuTime(ids[i]);
+            if (cpu >= 0L) samples.put(ids[i], new ThreadCpuSample(infos[i].getThreadName(), cpu));
+        }
+        return samples;
+    }
+
     private JsonObject blockJson(BlockState state, BlockPos pos) {
         JsonObject data = new JsonObject();
         data.addProperty("x", pos.getX());
@@ -564,6 +863,36 @@ public final class MblControlAgent implements ModInitializer {
     private static void close(AutoCloseable value) {
         if (value == null) return;
         try { value.close(); } catch (Exception ignored) { }
+    }
+
+    private static final class DimensionStats {
+        final AtomicLong worldTicks = new AtomicLong();
+        final AtomicLong worldTickNanos = new AtomicLong();
+        final AtomicLong lightUpdates = new AtomicLong();
+        final AtomicLong currentTickStartNanos = new AtomicLong();
+        final Set<Long> threadIds = ConcurrentHashMap.newKeySet();
+        final Map<Long, String> threadNames = new ConcurrentHashMap<>();
+        final List<BlockPos> lightPositions = new ArrayList<>();
+    }
+
+    private record ThreadCpuSample(String name, long cpuNanos) { }
+
+    private static final class BenchmarkCapture {
+        final long startNanos;
+        final long startTick;
+        final long serverThreadId;
+        final Map<Long, ThreadCpuSample> threadCpuBefore;
+        final Map<String, DimensionStats> dimensions;
+
+        BenchmarkCapture(long startNanos, long startTick, long serverThreadId,
+                         Map<Long, ThreadCpuSample> threadCpuBefore,
+                         Map<String, DimensionStats> dimensions) {
+            this.startNanos = startNanos;
+            this.startTick = startTick;
+            this.serverThreadId = serverThreadId;
+            this.threadCpuBefore = threadCpuBefore;
+            this.dimensions = dimensions;
+        }
     }
 
     private record ScheduledTask(long targetTick, JsonObject request, CompletableFuture<JsonObject> future) { }

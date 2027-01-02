@@ -132,15 +132,24 @@ iconKey=default
 }
 
 function Install-CommonMods($Profile) {
-    $apiVersions = Invoke-RestMethod -Uri 'https://api.modrinth.com/v2/project/P7dR8mSH/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D'
-    $apiList = @($apiVersions)
-    if ($apiList.Count -eq 0) { throw 'Could not resolve Fabric API for Minecraft 26.3.' }
-    $apiRelease = $apiList[0]
-    $apiFiles = @($apiRelease.files | Where-Object { $_.primary } | Select-Object -First 1)
-    if ($apiFiles.Count -eq 0) { $apiFiles = @($apiRelease.files | Select-Object -First 1) }
-    if ($apiFiles.Count -eq 0) { throw 'Fabric API release did not include a downloadable file.' }
-    $apiPath = Join-Path $Profile.mods ([string]$apiFiles[0].filename)
-    Download-File ([string]$apiFiles[0].url) $apiPath
+    if (-not $script:FabricApiCachePath) {
+        $apiVersions = Invoke-RestMethod -Uri 'https://api.modrinth.com/v2/project/P7dR8mSH/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D'
+        $apiList = @($apiVersions)
+        if ($apiList.Count -eq 0) { throw 'Could not resolve Fabric API for Minecraft 26.3.' }
+        $apiRelease = $apiList[0]
+        $apiFiles = @($apiRelease.files | Where-Object { $_.primary } | Select-Object -First 1)
+        if ($apiFiles.Count -eq 0) { $apiFiles = @($apiRelease.files | Select-Object -First 1) }
+        if ($apiFiles.Count -eq 0) { throw 'Fabric API release did not include a downloadable file.' }
+        $sharedMods = Join-Path $env:MBL_RUN_DIR 'shared-mods'
+        New-Item -ItemType Directory -Path $sharedMods -Force | Out-Null
+        $script:FabricApiFilename = [string]$apiFiles[0].filename
+        $script:FabricApiVersion = [string]$apiRelease.version_number
+        $script:FabricApiCachePath = Join-Path $sharedMods $script:FabricApiFilename
+        Download-File ([string]$apiFiles[0].url) $script:FabricApiCachePath
+        $script:FabricApiSha256 = (Get-FileHash -LiteralPath $script:FabricApiCachePath -Algorithm SHA256).Hash
+    }
+    $apiPath = Join-Path $Profile.mods $script:FabricApiFilename
+    Copy-Item -LiteralPath $script:FabricApiCachePath -Destination $apiPath -Force
 
     $agentSource = Join-Path $PSScriptRoot 'lib\MblControlAgent.jar'
     if (-not (Test-Path -LiteralPath $agentSource -PathType Leaf)) {
@@ -149,6 +158,8 @@ function Install-CommonMods($Profile) {
     $agentTarget = Join-Path $Profile.mods 'mbl-control-agent-0.1.0.jar'
     Copy-Item -LiteralPath $agentSource -Destination $agentTarget -Force
     $Profile | Add-Member -NotePropertyName fabricApiJar -NotePropertyValue ([IO.Path]::GetFileName($apiPath))
+    $Profile | Add-Member -NotePropertyName fabricApiVersion -NotePropertyValue $script:FabricApiVersion
+    $Profile | Add-Member -NotePropertyName fabricApiSha256 -NotePropertyValue $script:FabricApiSha256
     $Profile | Add-Member -NotePropertyName agentJar -NotePropertyValue ([IO.Path]::GetFileName($agentTarget))
     return $Profile
 }
@@ -672,6 +683,8 @@ try {
         fabricLoaderVersion = '0.20.1'
         fabricApiControl = $control.fabricApiJar
         fabricApiWorldthreader = $worldthreader.fabricApiJar
+        fabricApiVersion = $script:FabricApiVersion
+        fabricApiSha256 = $script:FabricApiSha256
         controlAgentJar = $control.agentJar
         worldthreaderVersion = '3.2.0'
         worldthreaderVersionId = 'hqEvFrrM'

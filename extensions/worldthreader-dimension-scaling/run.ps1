@@ -389,7 +389,7 @@ function Invoke-Scenario($Profile, [int]$ScenarioIndex, [int]$DimensionCount, $W
             if ($spawned -ne [int]$Workload.entityCount) {
                 throw "Expected $($Workload.entityCount) villagers in $dimension but command results confirmed $spawned."
             }
-            $fixtureNotes.Add("$dimension: $expectedChunks force-loaded chunks; $spawned villagers; $($Workload.cropCount) wheat plants requested; $($Workload.hopperCount) additional hoppers; $($lights.Count) active light positions; $($Workload.waterSources) water sources.")
+            $fixtureNotes.Add("$($dimension): $expectedChunks force-loaded chunks; $spawned villagers; $($Workload.cropCount) wheat plants requested; $($Workload.hopperCount) additional hoppers; $($lights.Count) active light positions; $($Workload.waterSources) water sources.")
             $dimensionSpecs.Add([ordered]@{ dimension = $dimension; lights = @($lights.ToArray()) })
         }
 

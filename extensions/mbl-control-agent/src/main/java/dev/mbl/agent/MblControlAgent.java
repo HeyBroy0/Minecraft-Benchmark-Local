@@ -584,7 +584,8 @@ public final class MblControlAgent implements ModInitializer {
         return data;
     }
 
-    private void startWorldTick(ServerLevel level) {
+    private void startWorldTick(MinecraftServer current, ServerLevel level) {
+        if (current != server) return;
         BenchmarkCapture capture = benchmarkCapture;
         if (!benchmarkActive || capture == null) return;
         DimensionStats stats = capture.dimensions.get(level.dimension().identifier().toString());
@@ -598,7 +599,8 @@ public final class MblControlAgent implements ModInitializer {
         maxConcurrentDimensionTicks.accumulateAndGet(active, Math::max);
     }
 
-    private void endWorldTick(ServerLevel level) {
+    private void endWorldTick(MinecraftServer current, ServerLevel level) {
+        if (current != server) return;
         BenchmarkCapture capture = benchmarkCapture;
         if (!benchmarkActive || capture == null) return;
         DimensionStats stats = capture.dimensions.get(level.dimension().identifier().toString());

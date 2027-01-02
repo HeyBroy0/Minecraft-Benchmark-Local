@@ -24,6 +24,7 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -339,6 +340,13 @@ public final class MblControlAgent implements ModInitializer {
         data.addProperty("protocolVersion", PROTOCOL);
         data.addProperty("agentVersion", "0.1.0");
         data.addProperty("serverTick", tick);
+        data.addProperty("tickRate", server.overworld().tickRateManager().tickrate());
+        ServerLevel overworld = server.overworld();
+        BlockPos spawn = overworld.getSharedSpawnPos();
+        data.addProperty("worldSeed", overworld.getSeed());
+        data.addProperty("spawnX", spawn.getX());
+        data.addProperty("spawnY", spawn.getY());
+        data.addProperty("spawnZ", spawn.getZ());
         JsonArray players = new JsonArray();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             JsonObject p = new JsonObject();
@@ -533,9 +541,23 @@ public final class MblControlAgent implements ModInitializer {
             result.addProperty("loaded", true);
             loaded.add(result);
         }
+        int fixtureX = (int) number(request, "fixtureX");
+        int fixtureZ = (int) number(request, "fixtureZ");
+        int fixtureRadius = request.has("fixtureRadius") ? (int) number(request, "fixtureRadius") : 6;
+        int maximumSurfaceY = level.getMinY();
+        for (int x = fixtureX - fixtureRadius; x <= fixtureX + fixtureRadius; x++) {
+            for (int z = fixtureZ - fixtureRadius; z <= fixtureZ + fixtureRadius; z++) {
+                maximumSurfaceY = Math.max(maximumSurfaceY,
+                        level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z));
+            }
+        }
         JsonObject data = new JsonObject();
         data.addProperty("dimension", dimensionId);
         data.addProperty("requestedChunkCount", chunks.size());
+        data.addProperty("surfaceY", maximumSurfaceY);
+        data.addProperty("platformY", maximumSurfaceY + 2);
+        data.addProperty("fixtureX", fixtureX);
+        data.addProperty("fixtureZ", fixtureZ);
         data.addProperty("serverTick", tick);
         data.add("chunks", loaded);
         return data;
@@ -676,9 +698,17 @@ public final class MblControlAgent implements ModInitializer {
             }
             dimensions.put(id, stats);
         }
+        float originalTickRate = server.overworld().tickRateManager().tickrate();
+        float targetTickRate = request.has("targetTickRate")
+                ? (float) decimal(request, "targetTickRate") : 100.0F;
+        if (!Float.isFinite(targetTickRate) || targetTickRate < 20.0F || targetTickRate > 100.0F) {
+            throw new IllegalArgumentException("targetTickRate must be between 20 and 100 TPS.");
+        }
+        server.overworld().tickRateManager().setTickRate(targetTickRate);
         Thread thread = Thread.currentThread();
         BenchmarkCapture capture = new BenchmarkCapture(
-                System.nanoTime(), tick, thread.getId(), currentThreadCpuSamples(), dimensions);
+                System.nanoTime(), tick, thread.getId(), currentThreadCpuSamples(), dimensions,
+                originalTickRate, targetTickRate);
         activeDimensionTicks.set(0);
         maxConcurrentDimensionTicks.set(0);
         benchmarkCapture = capture;
@@ -689,6 +719,8 @@ public final class MblControlAgent implements ModInitializer {
         data.addProperty("serverThreadId", thread.getId());
         data.addProperty("serverThreadName", thread.getName());
         data.addProperty("threadCpuTimeAvailable", capture.threadCpuBefore != null);
+        data.addProperty("targetTickRate", targetTickRate);
+        data.addProperty("previousTickRate", originalTickRate);
         data.addProperty("dimensions", dimensions.size());
         return data;
     }
@@ -755,6 +787,8 @@ public final class MblControlAgent implements ModInitializer {
         data.addProperty("elapsedMilliseconds", elapsedNanos / 1_000_000.0);
         data.addProperty("serverTickDelta", serverTicks);
         data.addProperty("serverTicksPerSecond", serverTicks * 1_000_000_000.0 / elapsedNanos);
+        data.addProperty("targetTickRate", capture.targetTickRate);
+        data.addProperty("tickRateRestoredTo", capture.originalTickRate);
         data.addProperty("serverThreadCpuMilliseconds", serverThreadCpu / 1_000_000.0);
         data.addProperty("dimensionWorkerCpuMilliseconds", dimensionWorkerCpu / 1_000_000.0);
         data.addProperty("totalThreadCpuMilliseconds", totalThreadCpu / 1_000_000.0);
@@ -764,6 +798,7 @@ public final class MblControlAgent implements ModInitializer {
         data.addProperty("serverThreadId", capture.serverThreadId);
         data.add("dimensions", dimensionResults);
         data.add("threads", threadResults);
+        server.overworld().tickRateManager().setTickRate(capture.originalTickRate);
         benchmarkCapture = null;
         return data;
     }
@@ -911,15 +946,20 @@ public final class MblControlAgent implements ModInitializer {
         final long serverThreadId;
         final Map<Long, ThreadCpuSample> threadCpuBefore;
         final Map<String, DimensionStats> dimensions;
+        final float originalTickRate;
+        final float targetTickRate;
 
         BenchmarkCapture(long startNanos, long startTick, long serverThreadId,
                          Map<Long, ThreadCpuSample> threadCpuBefore,
-                         Map<String, DimensionStats> dimensions) {
+                         Map<String, DimensionStats> dimensions,
+                         float originalTickRate, float targetTickRate) {
             this.startNanos = startNanos;
             this.startTick = startTick;
             this.serverThreadId = serverThreadId;
             this.threadCpuBefore = threadCpuBefore;
             this.dimensions = dimensions;
+            this.originalTickRate = originalTickRate;
+            this.targetTickRate = targetTickRate;
         }
     }
 

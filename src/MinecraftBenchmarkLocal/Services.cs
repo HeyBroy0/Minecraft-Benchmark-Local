@@ -373,7 +373,7 @@ public sealed class ExtensionRunner
             {
                 using var document = JsonDocument.Parse(File.ReadAllText(resultPath));
                 var root = document.RootElement;
-                foreach (var section in new[] { "observations", "validation", "measurements", "analysis", "metrics", "artifacts", "warnings" })
+                foreach (var section in new[] { "testPlan", "variants", "parityAnalysis", "observations", "validation", "measurements", "analysis", "metrics", "artifacts", "warnings" })
                 {
                     if (!root.TryGetProperty(section, out var value)) continue;
                     lines.Add("## " + char.ToUpperInvariant(section[0]) + section[1..]);

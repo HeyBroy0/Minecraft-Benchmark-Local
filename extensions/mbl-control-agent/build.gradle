@@ -8,13 +8,6 @@ base {
     archivesName = project.archives_base_name
 }
 
-loom {
-    mixin {
-        defaultRefmapName = 'mbl-control-agent-refmap.json'
-        useLegacyMixinAp = true
-    }
-}
-
 repositories {
     mavenCentral()
 }

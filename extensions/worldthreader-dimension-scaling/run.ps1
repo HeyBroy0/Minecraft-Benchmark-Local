@@ -399,10 +399,19 @@ function Invoke-Scenario($Profile, [int]$ScenarioIndex, [int]$DimensionCount, $W
                 dimension = $dimension
                 commands = @($commands.ToArray())
             })
-            $commandResults = @($built.commands)
-            $spawned = @($commandResults | Where-Object { $_.command -like 'summon minecraft:villager*' -and [int]$_.result -gt 0 }).Count
-            if ($spawned -ne [int]$Workload.entityCount) {
-                throw "Expected $($Workload.entityCount) villagers in $dimension but command results confirmed $spawned."
+            $countResult = Invoke-Agent ([ordered]@{
+                op = 'countVillagers'
+                dimension = $dimension
+                minX = $baseX - 5
+                maxX = $baseX + 6
+                minY = 60
+                maxY = 76
+                minZ = $baseZ - 5
+                maxZ = $baseZ + 8
+            })
+            $spawned = [int]$countResult.villagerCount
+            if ($spawned -lt [int]$Workload.entityCount) {
+                throw "Expected at least $($Workload.entityCount) villagers in $dimension but found $spawned in the test area."
             }
             $fixtureNotes.Add("$($dimension): $expectedChunks force-loaded chunks; $spawned villagers; $($Workload.cropCount) wheat plants requested; $($Workload.hopperCount) additional hoppers; $($lights.Count) active light positions; $($Workload.waterSources) water sources.")
             $dimensionSpecs.Add([ordered]@{ dimension = $dimension; lights = @($lights.ToArray()) })

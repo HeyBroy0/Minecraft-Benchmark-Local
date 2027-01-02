@@ -607,11 +607,11 @@ function Write-ComparisonFiles {
         foreach ($profileName in @('control', 'worldthreader')) {
             $scenario = $pair.$profileName
             if ($null -eq $scenario.measurement) {
-                $lines.Add("- **$profileName:** $($scenario.status). $($scenario.error)")
+                $lines.Add("- **${profileName}:** $($scenario.status). $($scenario.error)")
                 continue
             }
             $m = $scenario.measurement
-            $lines.Add("- **$profileName:** status $($scenario.status); setup $($scenario.setupSeconds)s; chunk preparation $($scenario.chunkPreparationSeconds)s; measured $(Get-Number ($m.elapsedMilliseconds / 1000.0))s; server ticks $($m.serverTickDelta); TPS $(Get-Number $m.serverTicksPerSecond); main-thread CPU $(Get-Number $m.serverThreadCpuMilliseconds) ms; dimension-worker CPU $(Get-Number $m.dimensionWorkerCpuMilliseconds) ms; total JVM thread CPU $(Get-Number $m.totalThreadCpuMilliseconds) ms; max overlap $($m.maxConcurrentDimensionTicks); distinct dimension tick threads $($m.distinctDimensionTickThreads).")
+            $lines.Add("- **${profileName}:** status $($scenario.status); setup $($scenario.setupSeconds)s; chunk preparation $($scenario.chunkPreparationSeconds)s; measured $(Get-Number ($m.elapsedMilliseconds / 1000.0))s; server ticks $($m.serverTickDelta); TPS $(Get-Number $m.serverTicksPerSecond); main-thread CPU $(Get-Number $m.serverThreadCpuMilliseconds) ms; dimension-worker CPU $(Get-Number $m.dimensionWorkerCpuMilliseconds) ms; total JVM thread CPU $(Get-Number $m.totalThreadCpuMilliseconds) ms; max overlap $($m.maxConcurrentDimensionTicks); distinct dimension tick threads $($m.distinctDimensionTickThreads).")
             foreach ($fixture in @($scenario.fixture)) { $lines.Add("  - Fixture: $fixture") }
             foreach ($d in @($m.dimensions)) {
                 $threadText = @($d.tickThreads | ForEach-Object { "$($_.threadName)#$($_.threadId)" }) -join ', '

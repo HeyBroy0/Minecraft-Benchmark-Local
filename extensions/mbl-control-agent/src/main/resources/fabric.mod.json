@@ -5,6 +5,9 @@
   "name": "MBL Control Agent",
   "description": "Authenticated loopback control and tick-accurate observation for Minecraft Benchmark Local.",
   "environment": "*",
+  "mixins": [
+    "mbl-control-agent.mixins.json"
+  ],
   "entrypoints": {
     "main": [
       "dev.mbl.agent.MblControlAgent"

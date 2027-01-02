@@ -419,7 +419,7 @@ iconKey=default
     if ($script:Result.instanceMode -eq 'built-in' -and $script:TestVariant -eq 'gluon-lithium') {
         Ensure-Mod $mods 'Gluon-Fabric-3.0.1.jar' 'https://www.curseforge.com/api/v1/mods/1508245/files/9964962/download'
         $lithiumVersions = Invoke-RestMethod -Uri 'https://api.modrinth.com/v2/project/gvQqBUqZ/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D'
-        $lithiumVersion = @($lithiumVersions | Where-Object { $_.version_number -eq '0.26.6' } | Select-Object -First 1)
+        $lithiumVersion = @($lithiumVersions | Where-Object { $_.version_number -like '*0.26.6*' } | Select-Object -First 1)
         if ($lithiumVersion.Count -eq 0) { $lithiumVersion = @($lithiumVersions | Select-Object -First 1) }
         if ($lithiumVersion.Count -eq 0) { throw 'Could not resolve a Lithium Fabric release for Minecraft 26.3.' }
         $lithiumFile = @($lithiumVersion[0].files | Where-Object primary | Select-Object -First 1)

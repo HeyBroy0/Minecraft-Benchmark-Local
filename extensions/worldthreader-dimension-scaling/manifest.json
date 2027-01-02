@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "worldthreader-dimension-scaling",
+  "name": "Worldthreader dimension scaling comparison",
+  "version": "1.0.0",
+  "description": "Compares matched Fabric control and Worldthreader 3.2.0 profiles using persistent 1/2/3-dimension light, medium, and heavy mixed-world workloads.",
+  "category": "performance",
+  "entryPoint": "run.ps1",
+  "requiresPrismInstance": false,
+  "instanceSelectionMode": "none",
+  "allowBuiltIn": false,
+  "builtInDescription": "Creates two new matched Prism profiles and runs all nine scenarios in each persistent world."
+}

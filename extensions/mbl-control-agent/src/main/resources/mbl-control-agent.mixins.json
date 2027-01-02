@@ -1,5 +1,6 @@
 {
   "required": true,
+  "compatibilityLevel": "JAVA_25",
   "package": "dev.mbl.agent.mixin",
   "mixins": [
     "ServerLevelTickMixin"

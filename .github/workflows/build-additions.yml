@@ -1,13 +1,15 @@
-name: Build one benchmark extension
+name: Build benchmark extensions
 
 on:
   push:
     branches:
       - extensions/addition-builder
+      - extensions/worldthreader-dimension-scaling
   pull_request:
     branches:
       - app/base-application
       - extensions/addition-builder
+      - extensions/worldthreader-dimension-scaling
   workflow_dispatch:
 
 permissions:
@@ -39,36 +41,61 @@ jobs:
             Where-Object { $_.Name -notlike '*-sources.jar' -and $_.Name -notlike '*-javadoc.jar' } |
             Select-Object -First 1
           if (-not $jar) { throw 'Fabric Control Agent JAR was not produced.' }
-          New-Item -ItemType Directory -Force ./extensions/piston-extender-validation/lib | Out-Null
-          Copy-Item -LiteralPath $jar.FullName -Destination ./extensions/piston-extender-validation/lib/MblControlAgent.jar -Force
-
-      - name: Validate extension manifest and PowerShell syntax
-        shell: pwsh
-        run: |
-          $extension = 'piston-extender-validation'
-          $manifest = Get-Content "./extensions/$extension/manifest.json" -Raw | ConvertFrom-Json
-          if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne 'run.ps1') { throw "Extension manifest schema check failed: $extension" }
-          if (-not (Test-Path "./extensions/$extension/lib/MblControlAgent.jar")) { throw 'Control Agent JAR is missing from extension staging.' }
-          foreach ($scriptName in @('run.ps1', 'run-single.ps1')) {
-            $tokens = $null
-            $errors = $null
-            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/$scriptName"), [ref]$tokens, [ref]$errors) | Out-Null
-            if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
+          foreach ($extension in @('piston-extender-validation', 'worldthreader-dimension-scaling')) {
+            $lib = "./extensions/$extension/lib"
+            New-Item -ItemType Directory -Force $lib | Out-Null
+            Copy-Item -LiteralPath $jar.FullName -Destination "$lib/MblControlAgent.jar" -Force
           }
 
-      - name: Stage extension root for direct import
+      - name: Validate manifests and PowerShell syntax
         shell: pwsh
         run: |
-          $stage = './artifacts/Piston-Extender-Validation-extension'
-          New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item -Path './extensions/piston-extender-validation/*' -Destination $stage -Recurse -Force
-          if (-not (Test-Path "$stage/manifest.json")) { throw 'The staged extension root must contain manifest.json.' }
-          if (-not (Test-Path "$stage/run.ps1")) { throw 'The staged extension root must contain run.ps1.' }
+          foreach ($extension in @('piston-extender-validation', 'worldthreader-dimension-scaling')) {
+            $manifest = Get-Content "./extensions/$extension/manifest.json" -Raw | ConvertFrom-Json
+            if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne 'run.ps1') {
+              throw "Extension manifest schema check failed: $extension"
+            }
+            if (-not (Test-Path "./extensions/$extension/lib/MblControlAgent.jar")) {
+              throw "Control Agent JAR is missing for $extension."
+            }
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/run.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | Format-List | Out-String | Write-Error
+            }
+          }
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/piston-extender-validation/run-single.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | Format-List | Out-String | Write-Error
+          }
 
-      - name: Upload direct-import extension archive
+      - name: Stage direct-import extension folders
+        shell: pwsh
+        run: |
+          foreach ($extension in @('piston-extender-validation', 'worldthreader-dimension-scaling')) {
+            $stage = "./artifacts/$extension"
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            Copy-Item -Path "./extensions/$extension/*" -Destination $stage -Recurse -Force
+            if (-not (Test-Path "$stage/manifest.json")) { throw "Staged manifest missing: $extension" }
+            if (-not (Test-Path "$stage/run.ps1")) { throw "Staged runner missing: $extension" }
+            if (-not (Test-Path "$stage/lib/MblControlAgent.jar")) { throw "Staged agent JAR missing: $extension" }
+          }
+
+      - name: Upload piston validation extension
         uses: actions/upload-artifact@v4
         with:
           name: Piston-Extender-Validation-extension
-          path: artifacts/Piston-Extender-Validation-extension/
+          path: artifacts/piston-extender-validation/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Worldthreader dimension scaling extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: Worldthreader-Dimension-Scaling-extension
+          path: artifacts/worldthreader-dimension-scaling/
           if-no-files-found: error
           retention-days: 30

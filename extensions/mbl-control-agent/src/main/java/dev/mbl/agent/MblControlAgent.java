@@ -19,6 +19,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -68,6 +69,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public final class MblControlAgent implements ModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("MBL Control Agent");
+    private static volatile MblControlAgent INSTANCE;
     private static final Gson JSON = new Gson();
     private static final int PROTOCOL = 1;
     private static final int MAX_LINE = 1_048_576;
@@ -94,11 +96,10 @@ public final class MblControlAgent implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        INSTANCE = this;
         ServerLifecycleEvents.SERVER_STARTED.register(this::start);
         ServerLifecycleEvents.SERVER_STOPPING.register(ignored -> stop());
         ServerTickEvents.END_SERVER_TICK.register(this::endTick);
-        ServerTickEvents.START_WORLD_TICK.register(this::startWorldTick);
-        ServerTickEvents.END_WORLD_TICK.register(this::endWorldTick);
         LOG.info("MBL Control Agent loaded.");
     }
 
@@ -571,7 +572,7 @@ public final class MblControlAgent implements ModInitializer {
                 throw new IllegalArgumentException("Command is empty or exceeds 4096 characters.");
             }
             int result = server.getCommands().performPrefixedCommand(
-                    server.createCommandSourceStack().withLevel(level).withPermission(4), command);
+                    server.createCommandSourceStack().withLevel(level).withPermission(LevelBasedPermissionSet.GAMEMASTER), command);
             JsonObject item = new JsonObject();
             item.addProperty("command", command);
             item.addProperty("result", result);
@@ -584,8 +585,17 @@ public final class MblControlAgent implements ModInitializer {
         return data;
     }
 
-    private void startWorldTick(MinecraftServer current, ServerLevel level) {
-        if (current != server) return;
+    public static void recordDimensionTickStart(ServerLevel level) {
+        MblControlAgent active = INSTANCE;
+        if (active != null) active.startWorldTick(level);
+    }
+
+    public static void recordDimensionTickEnd(ServerLevel level) {
+        MblControlAgent active = INSTANCE;
+        if (active != null) active.endWorldTick(level);
+    }
+
+    private void startWorldTick(ServerLevel level) {
         BenchmarkCapture capture = benchmarkCapture;
         if (!benchmarkActive || capture == null) return;
         DimensionStats stats = capture.dimensions.get(level.dimension().identifier().toString());
@@ -599,8 +609,7 @@ public final class MblControlAgent implements ModInitializer {
         maxConcurrentDimensionTicks.accumulateAndGet(active, Math::max);
     }
 
-    private void endWorldTick(MinecraftServer current, ServerLevel level) {
-        if (current != server) return;
+    private void endWorldTick(ServerLevel level) {
         BenchmarkCapture capture = benchmarkCapture;
         if (!benchmarkActive || capture == null) return;
         DimensionStats stats = capture.dimensions.get(level.dimension().identifier().toString());
@@ -617,8 +626,8 @@ public final class MblControlAgent implements ModInitializer {
         if (!stats.lightPositions.isEmpty() && worldTicks % 5L == 0L) {
             int index = (int) ((worldTicks / 5L - 1L) % stats.lightPositions.size());
             BlockPos pos = stats.lightPositions.get(index);
-            BlockState current = level.getBlockState(pos);
-            BlockState next = current.isAir()
+            BlockState beforeState = level.getBlockState(pos);
+            BlockState next = beforeState.isAir()
                     ? Blocks.SEA_LANTERN.defaultBlockState()
                     : Blocks.AIR.defaultBlockState();
             if (level.setBlock(pos, next, 3)) stats.lightUpdates.incrementAndGet();

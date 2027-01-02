@@ -21,6 +21,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.npc.Villager;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -324,6 +326,7 @@ public final class MblControlAgent implements ModInitializer {
             case "prepareDimensionChunks" -> prepareDimensionChunks(request);
             case "releaseDimensionChunks" -> releaseDimensionChunks(request);
             case "runCommands" -> runCommands(request);
+            case "countVillagers" -> countVillagers(request);
             case "benchmarkStart" -> benchmarkStart(request);
             case "benchmarkStop" -> benchmarkStop();
             case "chat" -> chat(request);
@@ -571,11 +574,11 @@ public final class MblControlAgent implements ModInitializer {
             if (command.isBlank() || command.length() > 4096) {
                 throw new IllegalArgumentException("Command is empty or exceeds 4096 characters.");
             }
-            int result = server.getCommands().performPrefixedCommand(
+            server.getCommands().performPrefixedCommand(
                     server.createCommandSourceStack().withLevel(level).withPermission(LevelBasedPermissionSet.GAMEMASTER), command);
             JsonObject item = new JsonObject();
             item.addProperty("command", command);
-            item.addProperty("result", result);
+            item.addProperty("submitted", true);
             results.add(item);
         }
         JsonObject data = new JsonObject();
@@ -593,6 +596,20 @@ public final class MblControlAgent implements ModInitializer {
     public static void recordDimensionTickEnd(ServerLevel level) {
         MblControlAgent active = INSTANCE;
         if (active != null) active.endWorldTick(level);
+    }
+
+    private JsonObject countVillagers(JsonObject request) {
+        String dimensionId = str(request, "dimension", "");
+        ServerLevel level = findDimension(dimensionId);
+        AABB bounds = new AABB(
+                decimal(request, "minX"), decimal(request, "minY"), decimal(request, "minZ"),
+                decimal(request, "maxX"), decimal(request, "maxY"), decimal(request, "maxZ"));
+        int count = level.getEntitiesOfClass(Villager.class, bounds).size();
+        JsonObject data = new JsonObject();
+        data.addProperty("dimension", dimensionId);
+        data.addProperty("villagerCount", count);
+        data.addProperty("serverTick", tick);
+        return data;
     }
 
     private void startWorldTick(ServerLevel level) {

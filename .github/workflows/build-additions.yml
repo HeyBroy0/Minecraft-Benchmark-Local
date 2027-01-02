@@ -49,10 +49,12 @@ jobs:
           $manifest = Get-Content "./extensions/$extension/manifest.json" -Raw | ConvertFrom-Json
           if ($manifest.schemaVersion -ne 1 -or $manifest.entryPoint -ne 'run.ps1') { throw "Extension manifest schema check failed: $extension" }
           if (-not (Test-Path "./extensions/$extension/lib/MblControlAgent.jar")) { throw 'Control Agent JAR is missing from extension staging.' }
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/run.ps1"), [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
+          foreach ($scriptName in @('run.ps1', 'run-single.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./extensions/$extension/$scriptName"), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { $errors | Format-List | Out-String | Write-Error }
+          }
 
       - name: Stage extension root for direct import
         shell: pwsh
